@@ -133,9 +133,9 @@ func (s *Server) storageFailed(
 	}
 
 	w.WriteHeader(status)
-	s.render(w, r, AppDetail(AppDetailData{
-		App: a, Tab: "storage", Error: cause.Error(), Backups: s.backups != nil,
-	}))
+	d := s.detailBase(a, "storage")
+	d.Error = cause.Error()
+	s.render(w, r, AppDetail(d))
 }
 
 // variableSet stores an environment variable.
@@ -233,9 +233,9 @@ func (s *Server) variableFailed(
 	}
 
 	w.WriteHeader(status)
-	s.render(w, r, AppDetail(AppDetailData{
-		App: a, Tab: "variables", Error: cause.Error(), Backups: s.backups != nil,
-	}))
+	d := s.detailBase(a, "variables")
+	d.Error = cause.Error()
+	s.render(w, r, AppDetail(d))
 }
 
 // healthSet points the app's probe at a path, or removes it.
@@ -384,6 +384,22 @@ func (s *Server) appActionNoticed(
 	s.render(w, r, AppDetail(s.detailWith(r, a, tab, notice, "")))
 }
 
+// detailBase is the one place an app page's install-wide capabilities are set.
+//
+// Every builder of AppDetailData starts here. The canvas panel once built its
+// own literal and left CanPush out, which hid "Deploy on push" and "Deploy key"
+// on every repository app with nothing to say they were missing — the
+// capability existed, the API minted keys, and the dashboard showed neither.
+func (s *Server) detailBase(a app.App, tab string) AppDetailData {
+	return AppDetailData{
+		App:        a,
+		Tab:        tab,
+		CanPush:    s.pushes != nil,
+		WebhookURL: s.baseURL + "/webhooks/github",
+		Backups:    s.backups != nil,
+	}
+}
+
 // detailWith builds the tab's data around a message.
 //
 // The routing is loaded here as well as on the ordinary render: a refusal that
@@ -392,11 +408,8 @@ func (s *Server) appActionNoticed(
 func (s *Server) detailWith(
 	r *http.Request, a app.App, tab, notice, fail string,
 ) AppDetailData {
-	d := AppDetailData{
-		CanPush:    s.pushes != nil,
-		WebhookURL: s.baseURL + "/webhooks/github",
-		App:        a, Tab: tab, Notice: notice, Error: fail, Backups: s.backups != nil,
-	}
+	d := s.detailBase(a, tab)
+	d.Notice, d.Error = notice, fail
 	if s.nets != nil {
 		if n, err := s.nets.Networking(r.Context(), a.OwnerID, a.Name); err == nil {
 			d.Net = n
