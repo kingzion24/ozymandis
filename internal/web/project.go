@@ -170,7 +170,8 @@ func (s *Server) renderCanvas(w http.ResponseWriter, r *http.Request, slug, appN
 
 // appPanel gathers what the open panel shows about one app.
 func (s *Server) appPanel(ctx context.Context, a app.App, tab string) *AppDetailData {
-	d := &AppDetailData{App: a, Tab: tab, Backups: s.backups != nil}
+	base := s.detailBase(a, tab)
+	d := &base
 
 	if pods, err := s.orch.Pods(ctx, orchestrator.PodListOptions{
 		Namespace: a.Namespace, ManagedOnly: true,
