@@ -374,9 +374,9 @@ starts taking requests.
   cluster refused what was produced, and this means both worked and **the app
   itself said do not ship this.**
 
-### 4.5 The two background loops
+### 4.5 The background loops
 
-Started in `run()`, both level-triggered against the cluster rather than driven
+Started in `run()`. The first two are level-triggered against the cluster rather than driven
 by anything the process remembers — which is what makes them correct after a
 restart and correct with several replicas running at once.
 
@@ -416,7 +416,14 @@ note and deploy nothing", which is what keeps an upgrade, or switching deploy-on
 back on, from deploying anything by itself. Every replica polls, and the update that
 records a new head succeeds for only one of them.
 
-A third thing hangs off the reconciler, every quarter of an hour: **`CheckBackups`**
+**`RunRetention`** — daily, removes what nobody will look at again: the text of build
+logs that are over 30 days old and not among their app's last 10, and sessions and API
+tokens that have expired. A build keeps its row, so the history still has the commit
+and the result, and `log_pruned_at` tells a removed log from one that was always empty.
+Deployments and the record of who opened a shell are kept. An advisory lock leaves the
+work to one replica.
+
+One more thing hangs off the reconciler, every quarter of an hour: **`CheckBackups`**
 asks the cluster how each scheduled backup has gone. A backup that never started has
 nobody to report it, so somebody has to go and look. A cluster that does not answer
 is again no evidence, and says nothing.

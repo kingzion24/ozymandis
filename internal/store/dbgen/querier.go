@@ -367,6 +367,11 @@ type Querier interface {
 	// different image live. One marked failed was applied and never came up, so it is
 	// not a version anybody wants back.
 	PreviousDeployment(ctx context.Context, arg PreviousDeploymentParams) (Deployment, error)
+	// Removes the text of old build logs, a batch at a time, and keeps their rows. A
+	// log goes only when it is both old and not among its app's latest: an app nobody
+	// has touched for a year still shows how it was built. octet_length reads the
+	// size a stored value has without fetching the value.
+	PruneBuildLogs(ctx context.Context, arg PruneBuildLogsParams) (int64, error)
 	// Records that something is failing, and returns a row when it should be said:
 	// it was not failing in this way before, or a day has passed since it was last
 	// said. One statement, so that two replicas noticing together say it once.

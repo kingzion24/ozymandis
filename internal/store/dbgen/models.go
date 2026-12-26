@@ -132,6 +132,7 @@ type Build struct {
 	StartedAt    time.Time
 	FinishedAt   pgtype.Timestamptz
 	JobName      string
+	LogPrunedAt  pgtype.Timestamptz
 }
 
 type ClusterJoin struct {

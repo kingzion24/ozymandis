@@ -308,6 +308,9 @@ func run() error {
 	// simply finds nothing new on every pass.
 	go apps.RunPoller(ctx)
 
+	// Old build logs, expired sessions and expired tokens, once a day.
+	go apps.RunRetention(ctx)
+
 	return serve(ctx, cfg, handler, log)
 }
 

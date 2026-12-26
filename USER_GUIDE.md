@@ -366,6 +366,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 truncated. In CI, printing this on failure turns "the deploy failed" into the
 compiler error that caused it.
 
+A build's log is removed once it is over 30 days old, unless it is one of the app's
+last 10. The commit and the result stay in the history.
+
 ---
 
 ## Running it day to day

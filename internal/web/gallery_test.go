@@ -352,6 +352,17 @@ func galleryPages() []galleryPage {
 			),
 		},
 		{
+			file: "states-build-log.html", path: "/apps/web",
+			crumbs: []Crumb{{Label: "web", Href: "/apps/web"}, {Label: "Build logs"}},
+			page: section("Removed for its age", "an old build, whose log was not empty",
+				DeployLogPanel(DeployLogsData{
+					App: "web", View: viewBuild, HasBuild: true,
+					Deploy: app.DeployLogs{Deployment: app.Deployment{Status: app.DeploySuperseded}},
+					Build: app.Build{Status: app.BuildSucceeded, LogRemoved: true, CommitSHA: "4f2a91c0d3",
+						RepoURL: "https://github.com/you/web.git", RepoRef: "main"},
+				})),
+		},
+		{
 			file: "states-backup-destination.html", path: "/settings/backups",
 			crumbs: []Crumb{{Label: "Settings", Href: "/settings"}, {Label: "Backups"}},
 			page: stack(

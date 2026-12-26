@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -33,7 +34,7 @@ const createBuild = `-- name: CreateBuild :one
 
 INSERT INTO builds (owner_id, app_id, deployment_id, repo_url, repo_ref)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name
+RETURNING id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name, log_pruned_at
 `
 
 type CreateBuildParams struct {
@@ -71,6 +72,7 @@ func (q *Queries) CreateBuild(ctx context.Context, arg CreateBuildParams) (Build
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.JobName,
+		&i.LogPrunedAt,
 	)
 	return i, err
 }
@@ -83,7 +85,7 @@ SET status      = $1,
     commit_sha  = $4,
     finished_at = now()
 WHERE id = $5 AND status = 'running'
-RETURNING id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name
+RETURNING id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name, log_pruned_at
 `
 
 type FinishBuildParams struct {
@@ -124,12 +126,13 @@ func (q *Queries) FinishBuild(ctx context.Context, arg FinishBuildParams) (Build
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.JobName,
+		&i.LogPrunedAt,
 	)
 	return i, err
 }
 
 const getBuild = `-- name: GetBuild :one
-SELECT id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name FROM builds
+SELECT id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name, log_pruned_at FROM builds
 WHERE owner_id = $1 AND id = $2
 `
 
@@ -156,12 +159,13 @@ func (q *Queries) GetBuild(ctx context.Context, arg GetBuildParams) (Build, erro
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.JobName,
+		&i.LogPrunedAt,
 	)
 	return i, err
 }
 
 const getBuildForDeployment = `-- name: GetBuildForDeployment :one
-SELECT id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name FROM builds
+SELECT id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name, log_pruned_at FROM builds
 WHERE owner_id = $1 AND deployment_id = $2
 `
 
@@ -188,12 +192,13 @@ func (q *Queries) GetBuildForDeployment(ctx context.Context, arg GetBuildForDepl
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.JobName,
+		&i.LogPrunedAt,
 	)
 	return i, err
 }
 
 const listRunningBuilds = `-- name: ListRunningBuilds :many
-SELECT id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name FROM builds WHERE status = 'running' ORDER BY started_at
+SELECT id, owner_id, app_id, deployment_id, repo_url, repo_ref, commit_sha, image, status, message, log, started_at, finished_at, job_name, log_pruned_at FROM builds WHERE status = 'running' ORDER BY started_at
 `
 
 // Every build still claiming to run, oldest first. Not owner-scoped: this
@@ -223,6 +228,7 @@ func (q *Queries) ListRunningBuilds(ctx context.Context) ([]Build, error) {
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.JobName,
+			&i.LogPrunedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -232,6 +238,43 @@ func (q *Queries) ListRunningBuilds(ctx context.Context) ([]Build, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const pruneBuildLogs = `-- name: PruneBuildLogs :execrows
+UPDATE builds SET log = '', log_pruned_at = now()
+WHERE id IN (
+    SELECT old.id FROM (
+        SELECT b.id, b.status, b.log_pruned_at, octet_length(b.log) AS size,
+               coalesce(b.finished_at, b.started_at) AS ended,
+               row_number() OVER (PARTITION BY b.app_id ORDER BY b.started_at DESC, b.id) AS nth
+        FROM builds b
+    ) old
+    WHERE old.nth > $1::integer
+      AND old.ended < $2::timestamptz
+      AND old.status <> 'running'
+      AND old.log_pruned_at IS NULL
+      AND old.size > 0
+    LIMIT $3::integer
+)
+AND status <> 'running'
+`
+
+type PruneBuildLogsParams struct {
+	Keep        int32
+	EndedBefore time.Time
+	Batch       int32
+}
+
+// Removes the text of old build logs, a batch at a time, and keeps their rows. A
+// log goes only when it is both old and not among its app's latest: an app nobody
+// has touched for a year still shows how it was built. octet_length reads the
+// size a stored value has without fetching the value.
+func (q *Queries) PruneBuildLogs(ctx context.Context, arg PruneBuildLogsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneBuildLogs, arg.Keep, arg.EndedBefore, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setBuildJob = `-- name: SetBuildJob :exec

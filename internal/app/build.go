@@ -83,6 +83,9 @@ type Build struct {
 	Message string
 	Log     string
 
+	// LogRemoved is a log that was there and is past keeping.
+	LogRemoved bool
+
 	StartedAt  time.Time
 	FinishedAt *time.Time
 }
@@ -263,6 +266,7 @@ func buildFrom(row dbgen.Build) Build {
 		finished := row.FinishedAt.Time
 		b.FinishedAt = &finished
 	}
+	b.LogRemoved = row.LogPrunedAt.Valid
 	return b
 }
 

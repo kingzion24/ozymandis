@@ -49,6 +49,8 @@ This is a complete change. Open it as its own pull request.
 
 ## Part B: registry
 
+In its own branch, `feat/image-pruning`.
+
 1. Add `Prune` to the registry package, using the standard registry HTTP API: read the
    tag's digest from the manifest, then `DELETE /v2/<name>/manifests/<digest>`.
 2. Work out what to delete from the database, not from a registry listing. Candidates
