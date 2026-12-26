@@ -36,7 +36,7 @@ jobs:
       # Full history, because the next version is derived from the tags and a
       # shallow clone has none of them — which would silently restart the
       # numbering at v0.1.0 on top of a repository that is already at v0.2.2.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 

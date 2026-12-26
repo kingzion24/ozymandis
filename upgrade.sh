@@ -27,6 +27,8 @@ CLI_BIN="${INSTALL_DIR}/oz"
 # directory, because that directory is removed before the health check and the
 # CLI is installed after it.
 CLI_STAGED="${INSTALL_DIR}/oz.staged"
+# Where this script keeps a copy of itself, for ozymandis-deploy to run.
+LIB_DIR="/usr/local/lib/ozymandis"
 ENV_FILE="/etc/ozymandis/ozymandis.env"
 # Database dumps taken before each upgrade. Root-only: a dump holds every
 # sealed secret and every password hash.
@@ -142,6 +144,19 @@ install_backup_files() {
 	install -m 0644 "${TMPDIR_USED}/ozymandis-backup.service" "${UNIT_DIR}/ozymandis-backup.service"
 	install -m 0644 "${TMPDIR_USED}/ozymandis-backup.timer" "${UNIT_DIR}/ozymandis-backup.timer"
 	systemctl daemon-reload
+}
+
+# install_upgrader keeps the release's own copy of this script on the server, so
+# an automated deploy runs a file that arrived with a checksum instead of
+# whatever a URL returns at the time.
+#
+# Moved into place rather than written over: a shell reads a script as it goes,
+# and this may be the very file being run.
+install_upgrader() {
+	[ -f "${TMPDIR_USED}/upgrade.sh" ] || return 0
+	mkdir -p "$LIB_DIR"
+	install -m 0755 "${TMPDIR_USED}/upgrade.sh" "${LIB_DIR}/upgrade.sh.new"
+	mv -f "${LIB_DIR}/upgrade.sh.new" "${LIB_DIR}/upgrade.sh"
 }
 
 # store_backup also puts the pre-upgrade state in storage off this machine, when
@@ -277,6 +292,7 @@ main() {
 	fetch
 	backup_database
 	install_backup_files
+	install_upgrader
 	store_backup
 
 	# The outgoing binary is kept, not overwritten. It is the only copy that is

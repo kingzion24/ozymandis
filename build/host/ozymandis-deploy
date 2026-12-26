@@ -1,0 +1,42 @@
+#!/bin/sh
+#
+# The one thing the release workflow may do on this server: install a published
+# version of Ozymandis.
+#
+#   sudo ozymandis-deploy v1.2.3
+#
+# Root runs this on behalf of an account that can do nothing else, so what it
+# accepts is what that account can do. It takes one version and no options, and
+# passes on nothing it was given except that version.
+#
+# Set up once by hand, as root:
+#
+#   useradd --create-home --shell /bin/sh deploy
+#   install -m 0755 -o root -g root ozymandis-deploy /usr/local/bin/ozymandis-deploy
+#   visudo -cf sudoers-ozymandis-deploy
+#   install -m 0440 -o root -g root sudoers-ozymandis-deploy /etc/sudoers.d/ozymandis-deploy
+#
+# No release replaces this file. A release that could would let whoever can
+# publish one change what they are allowed to do here.
+
+set -eu
+
+UPGRADE="${OZYMANDIS_UPGRADE:-/usr/local/lib/ozymandis/upgrade.sh}"
+# sudo starts this with a clean environment; this holds if it is run another way.
+[ "$(id -u)" != "0" ] || UPGRADE="/usr/local/lib/ozymandis/upgrade.sh"
+
+refuse() { printf 'error: %s\n' "$*" >&2; exit 2; }
+
+[ $# -eq 1 ] || refuse "usage: ozymandis-deploy vX.Y.Z"
+
+# The characters first. grep matches line by line, so on its own it would pass
+# "v1.2.3" followed by a newline and anything at all.
+case "$1" in
+	*[!v0-9.]*) refuse "not a version" ;;
+esac
+printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || refuse "not a version"
+
+[ -f "$UPGRADE" ] || refuse "${UPGRADE} is missing — run upgrade.sh once by hand to install it"
+
+exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+	HOME=/root LANG=C.UTF-8 /bin/sh "$UPGRADE" --version "$1"
