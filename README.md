@@ -44,6 +44,7 @@ nothing you build here is locked in.
 | Builds run as an isolated Job, with the log kept | ✅ |
 | A built-in registry for the images those builds produce | ✅ |
 | Scale, redeploy, delete | ✅ |
+| Roll back to a version that was live, without building it again | ✅ |
 | Liveness and readiness probes | ✅ |
 | Deployment history, with a build log per deployment, in the dashboard and the API | ✅ |
 | A release command, run against the new image before traffic shifts | ✅ |

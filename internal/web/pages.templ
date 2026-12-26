@@ -610,6 +610,17 @@ templ deploymentRow(appName string, dep app.Deployment) {
 		<span class="shrink-0 text-right text-[12px] text-muted-foreground">
 			{ relativeTime(dep.StartedAt) } via { dep.Source }
 		</span>
+		if dep.CanRollback {
+			<form method="post" action={ templ.URL("/apps/" + appName + "/deployments/" + dep.ID.String() + "/rollback") }>
+				<button
+					class="btn btn-sm"
+					type="submit"
+					data-confirm={ rollbackWarning(dep) }
+					data-confirm-title={ "Roll " + appName + " back?" }
+					data-confirm-label="Roll back"
+				>Roll back to this</button>
+			</form>
+		}
 		@deployLogsButton(appName, dep)
 	</div>
 }

@@ -21,6 +21,7 @@ type scriptedBuilder struct {
 	fakeBuilder
 	mu     sync.Mutex
 	builds int
+	user   int64                                     // what the image it builds runs as
 	build  func(ctx context.Context) (string, error) // the commit it built
 }
 
@@ -29,10 +30,10 @@ func (b *scriptedBuilder) Build(
 ) (orchestrator.BuildResult, error) {
 	b.mu.Lock()
 	b.builds++
-	build := b.build
+	build, user := b.build, b.user
 	b.mu.Unlock()
 	sha, err := build(ctx)
-	return orchestrator.BuildResult{CommitSHA: sha}, err
+	return orchestrator.BuildResult{CommitSHA: sha, RunAsUser: user}, err
 }
 
 func (b *scriptedBuilder) will(build func(context.Context) (string, error)) {

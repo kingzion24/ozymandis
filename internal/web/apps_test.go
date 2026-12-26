@@ -24,12 +24,14 @@ import (
 // Scoped by owner like the real one, so a test that leaks across owners fails
 // here rather than passing and failing in production.
 type fakeApps struct {
-	byOwner  map[string][]app.App
-	created  []app.CreateInput
-	deleted  []string
-	scaled   map[string]int32
-	activity app.DeployActivity
-	err      error
+	byOwner map[string][]app.App
+	created []app.CreateInput
+	deleted []string
+
+	rolledBack []uuid.UUID
+	scaled     map[string]int32
+	activity   app.DeployActivity
+	err        error
 
 	// commands records what SetCommand was asked for, keyed by app name, so a
 	// handler test can assert the form reached the service rather than only
@@ -116,6 +118,13 @@ func (f *fakeApps) Scale(_ context.Context, _, name string, replicas int32) (app
 }
 
 func (f *fakeApps) Redeploy(context.Context, string, string) error { return nil }
+
+func (f *fakeApps) Rollback(
+	_ context.Context, _, _ string, target uuid.UUID,
+) (app.Deployment, error) {
+	f.rolledBack = append(f.rolledBack, target)
+	return app.Deployment{ID: uuid.New()}, nil
+}
 
 // DeployActivity backs the overview chart. Empty by default, so the chart is
 // absent from pages that are not asserting on it; a test that wants it sets

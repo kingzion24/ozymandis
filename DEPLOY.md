@@ -306,6 +306,9 @@ pod after 3 consecutive failures. A readiness check that queries a slow
 dependency without its own timeout fails as a timeout rather than as the thing
 it found.
 
-**Roll back by deploying the previous commit.** There is no deploy-by-SHA yet:
-deploys take a branch's head, so rolling back means moving the branch. For an
-`image` app, set the previous tag and deploy.
+**Put the previous version back first**, and find out why afterwards:
+`oz rollback --app web --watch`. It applies the image that was live before, so it
+takes seconds and builds nothing. Your database is not rolled back with it. See
+[Going back to the version before](USER_GUIDE.md#going-back-to-the-version-before).
+
+To ship a particular commit, move the branch to it: there is no deploy-by-SHA yet.

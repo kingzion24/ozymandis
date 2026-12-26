@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ type fakeApps struct {
 	vars        map[string]string
 	deletedVars []string
 	redeployed  []string
+	rolledBack  []uuid.UUID
 	health      map[string]string
 	commands    map[string]string
 	services    map[string]string
@@ -46,6 +48,9 @@ type fakeApps struct {
 
 	err error
 }
+
+// neverLive is a deployment that fakeApps.Rollback refuses.
+var neverLive = uuid.New()
 
 func newFakeApps() *fakeApps {
 	return &fakeApps{
@@ -139,6 +144,19 @@ func (f *fakeApps) Delete(_ context.Context, ownerID, name string) error {
 	f.deleted = append(f.deleted, name)
 	delete(f.byOwner[ownerID], name)
 	return nil
+}
+
+func (f *fakeApps) Rollback(
+	_ context.Context, ownerID, name string, target uuid.UUID,
+) (app.Deployment, error) {
+	if _, err := f.Get(context.Background(), ownerID, name); err != nil {
+		return app.Deployment{}, err
+	}
+	if target == neverLive {
+		return app.Deployment{}, fmt.Errorf("%w: that deployment never went live", app.ErrCannotRollBack)
+	}
+	f.rolledBack = append(f.rolledBack, target)
+	return app.Deployment{ID: uuid.New(), Status: app.DeployActive, Image: "old:1"}, nil
 }
 
 func (f *fakeApps) Deployments(
@@ -552,6 +570,7 @@ func TestMemberMayReadButNotWrite(t *testing.T) {
 		{http.MethodPost, "/api/v1/apps", `{"name":"new","source":"image","image":"nginx"}`},
 		{http.MethodDelete, "/api/v1/apps/web", ""},
 		{http.MethodPost, "/api/v1/apps/web/deploy", "{}"},
+		{http.MethodPost, "/api/v1/apps/web/rollback", "{}"},
 		{http.MethodPost, "/api/v1/apps/web/scale", `{"replicas":3}`},
 		{http.MethodPut, "/api/v1/apps/web/resources", `{"cpu_limit":"500m"}`},
 		{http.MethodPut, "/api/v1/apps/web/secrets", `{"variables":{"K":"v"}}`},
@@ -569,7 +588,7 @@ func TestMemberMayReadButNotWrite(t *testing.T) {
 	// 403 rather than 404 here is deliberate and the opposite of the tenancy
 	// case: the caller is proven to be in this team, so the app's existence is
 	// not a secret being kept from them.
-	if len(apps.created)+len(apps.deleted)+len(apps.redeployed) != 0 {
+	if len(apps.created)+len(apps.deleted)+len(apps.redeployed)+len(apps.rolledBack) != 0 {
 		t.Error("a member's write got through")
 	}
 }
@@ -660,6 +679,34 @@ func TestUnknownFieldsAreRejected(t *testing.T) {
 
 // {"replicas":0} is a real request — scale to nothing — and must be
 // distinguishable from a body that forgot the field.
+func TestRollback(t *testing.T) {
+	apps := newFakeApps()
+	apps.add("team-a", app.App{Name: "web"})
+	apps.add("team-b", app.App{Name: "theirs"})
+	h, _ := testServer(t, apps, nil)
+	id := uuid.New()
+
+	for name, c := range map[string]struct {
+		app, body string
+		want      int
+	}{
+		"no body":          {"web", "", http.StatusAccepted},
+		"one named":        {"web", `{"deployment_id":"` + id.String() + `"}`, http.StatusAccepted},
+		"not an id":        {"web", `{"deployment_id":"latest"}`, http.StatusBadRequest},
+		"never live":       {"web", `{"deployment_id":"` + neverLive.String() + `"}`, http.StatusUnprocessableEntity},
+		"another team's":   {"theirs", "", http.StatusNotFound},
+		"an unknown field": {"web", `{"deployment":"x"}`, http.StatusBadRequest},
+	} {
+		w := do(h, http.MethodPost, "/api/v1/apps/"+c.app+"/rollback", "oz_team-a-token", c.body)
+		if w.Code != c.want {
+			t.Errorf("%s: status = %d, want %d (%s)", name, w.Code, c.want, w.Body)
+		}
+	}
+	if len(apps.rolledBack) != 2 || !slices.Contains(apps.rolledBack, id) || !slices.Contains(apps.rolledBack, uuid.Nil) {
+		t.Errorf("rolled back to %v, want the one named and the default", apps.rolledBack)
+	}
+}
+
 func TestScaleToZeroIsNotTreatedAsMissing(t *testing.T) {
 	apps := newFakeApps()
 	apps.add("team-a", app.App{Name: "web", Replicas: 3})

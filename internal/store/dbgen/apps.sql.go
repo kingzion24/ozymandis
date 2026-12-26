@@ -287,7 +287,7 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (App, erro
 const createDeployment = `-- name: CreateDeployment :one
 INSERT INTO deployments (owner_id, app_id, image, revision, status)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status
+RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user
 `
 
 type CreateDeploymentParams struct {
@@ -319,6 +319,8 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		&i.FinishedAt,
 		&i.ReleaseLog,
 		&i.ReleaseStatus,
+		&i.AppliedAt,
+		&i.RunAsUser,
 	)
 	return i, err
 }
@@ -533,7 +535,7 @@ const finishDeployment = `-- name: FinishDeployment :one
 UPDATE deployments
 SET status = $3, message = $4, finished_at = now()
 WHERE owner_id = $1 AND id = $2 AND status = 'running'
-RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status
+RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user
 `
 
 type FinishDeploymentParams struct {
@@ -573,6 +575,8 @@ func (q *Queries) FinishDeployment(ctx context.Context, arg FinishDeploymentPara
 		&i.FinishedAt,
 		&i.ReleaseLog,
 		&i.ReleaseStatus,
+		&i.AppliedAt,
+		&i.RunAsUser,
 	)
 	return i, err
 }
@@ -688,7 +692,7 @@ func (q *Queries) GetAppByID(ctx context.Context, arg GetAppByIDParams) (App, er
 }
 
 const getDeployment = `-- name: GetDeployment :one
-SELECT id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status FROM deployments
+SELECT id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user FROM deployments
 WHERE owner_id = $1 AND id = $2
 `
 
@@ -712,6 +716,8 @@ func (q *Queries) GetDeployment(ctx context.Context, arg GetDeploymentParams) (D
 		&i.FinishedAt,
 		&i.ReleaseLog,
 		&i.ReleaseStatus,
+		&i.AppliedAt,
+		&i.RunAsUser,
 	)
 	return i, err
 }
@@ -731,6 +737,26 @@ func (q *Queries) GetTeamRow(ctx context.Context, id string) (Team, error) {
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const holdDeployAttempts = `-- name: HoldDeployAttempts :exec
+UPDATE apps SET attempt_count = 1 + $1::integer
+WHERE owner_id = $2 AND id = $3 AND attempt_count > 0
+`
+
+type HoldDeployAttemptsParams struct {
+	MaxAttempts int32
+	OwnerID     string
+	ID          uuid.UUID
+}
+
+// Stops a poll from trying a commit again, because somebody has just rolled back
+// and the retry would undo that. One count past the limit, which is where
+// StopDeployAttempts leaves it: a webhook redelivered on purpose still gets
+// through, and so does the next commit.
+func (q *Queries) HoldDeployAttempts(ctx context.Context, arg HoldDeployAttemptsParams) error {
+	_, err := q.db.Exec(ctx, holdDeployAttempts, arg.MaxAttempts, arg.OwnerID, arg.ID)
+	return err
 }
 
 const listApps = `-- name: ListApps :many
@@ -929,7 +955,7 @@ func (q *Queries) ListAutoDeployAppsForOwner(ctx context.Context, ownerID string
 }
 
 const listDeployments = `-- name: ListDeployments :many
-SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, a.source AS app_source
+SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, d.applied_at, d.run_as_user, a.source AS app_source, a.image AS app_image
 FROM deployments d
 JOIN apps a ON a.id = d.app_id AND a.owner_id = d.owner_id
 WHERE d.owner_id = $1 AND d.app_id = $2
@@ -955,7 +981,10 @@ type ListDeploymentsRow struct {
 	FinishedAt    pgtype.Timestamptz
 	ReleaseLog    string
 	ReleaseStatus string
+	AppliedAt     pgtype.Timestamptz
+	RunAsUser     int64
 	AppSource     string
+	AppImage      string
 }
 
 // Joined to apps for the source, which the deployment row does not carry.
@@ -984,7 +1013,10 @@ func (q *Queries) ListDeployments(ctx context.Context, arg ListDeploymentsParams
 			&i.FinishedAt,
 			&i.ReleaseLog,
 			&i.ReleaseStatus,
+			&i.AppliedAt,
+			&i.RunAsUser,
 			&i.AppSource,
+			&i.AppImage,
 		); err != nil {
 			return nil, err
 		}
@@ -997,7 +1029,7 @@ func (q *Queries) ListDeployments(ctx context.Context, arg ListDeploymentsParams
 }
 
 const listRecentDeployments = `-- name: ListRecentDeployments :many
-SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, a.name AS app_name, a.namespace AS app_namespace, a.source AS app_source
+SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, d.applied_at, d.run_as_user, a.name AS app_name, a.namespace AS app_namespace, a.source AS app_source
 FROM deployments d
 JOIN apps a ON a.id = d.app_id AND a.owner_id = d.owner_id
 WHERE d.owner_id = $1
@@ -1022,6 +1054,8 @@ type ListRecentDeploymentsRow struct {
 	FinishedAt    pgtype.Timestamptz
 	ReleaseLog    string
 	ReleaseStatus string
+	AppliedAt     pgtype.Timestamptz
+	RunAsUser     int64
 	AppName       string
 	AppNamespace  string
 	AppSource     string
@@ -1051,6 +1085,8 @@ func (q *Queries) ListRecentDeployments(ctx context.Context, arg ListRecentDeplo
 			&i.FinishedAt,
 			&i.ReleaseLog,
 			&i.ReleaseStatus,
+			&i.AppliedAt,
+			&i.RunAsUser,
 			&i.AppName,
 			&i.AppNamespace,
 			&i.AppSource,
@@ -1114,6 +1150,63 @@ func (q *Queries) LockAppForDeploy(ctx context.Context, arg LockAppForDeployPara
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const markDeploymentApplied = `-- name: MarkDeploymentApplied :exec
+UPDATE deployments
+SET applied_at = now(), run_as_user = $1
+WHERE owner_id = $2 AND id = $3
+`
+
+type MarkDeploymentAppliedParams struct {
+	RunAsUser int64
+	OwnerID   string
+	ID        uuid.UUID
+}
+
+// That the cluster accepted this deployment's image, whatever happened next.
+// The only evidence that the image was ever live, so rollback goes by it.
+func (q *Queries) MarkDeploymentApplied(ctx context.Context, arg MarkDeploymentAppliedParams) error {
+	_, err := q.db.Exec(ctx, markDeploymentApplied, arg.RunAsUser, arg.OwnerID, arg.ID)
+	return err
+}
+
+const previousDeployment = `-- name: PreviousDeployment :one
+SELECT id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user FROM deployments
+WHERE owner_id = $1 AND app_id = $2
+  AND applied_at IS NOT NULL AND status <> 'failed' AND image <> $3
+ORDER BY applied_at DESC
+LIMIT 1
+`
+
+type PreviousDeploymentParams struct {
+	OwnerID      string
+	AppID        uuid.UUID
+	CurrentImage string
+}
+
+// What a rollback with no target goes back to: the last deployment that put a
+// different image live. One marked failed was applied and never came up, so it is
+// not a version anybody wants back.
+func (q *Queries) PreviousDeployment(ctx context.Context, arg PreviousDeploymentParams) (Deployment, error) {
+	row := q.db.QueryRow(ctx, previousDeployment, arg.OwnerID, arg.AppID, arg.CurrentImage)
+	var i Deployment
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.AppID,
+		&i.Image,
+		&i.Revision,
+		&i.Status,
+		&i.Message,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.ReleaseLog,
+		&i.ReleaseStatus,
+		&i.AppliedAt,
+		&i.RunAsUser,
+	)
+	return i, err
 }
 
 const recordSeenSHA = `-- name: RecordSeenSHA :exec
@@ -1616,18 +1709,35 @@ func (q *Queries) SetAppResources(ctx context.Context, arg SetAppResourcesParams
 
 const setAppRunAsUser = `-- name: SetAppRunAsUser :exec
 UPDATE apps SET run_as_user = $1, updated_at = now()
-WHERE owner_id = $2 AND id = $3
+WHERE apps.owner_id = $2 AND apps.id = $3
+  AND (
+    $4::uuid = '00000000-0000-0000-0000-000000000000'::uuid
+    OR EXISTS (
+      SELECT 1 FROM deployments d
+      WHERE d.id = $4 AND d.owner_id = apps.owner_id
+        AND d.app_id = apps.id AND d.status = 'running'
+    )
+  )
 `
 
 type SetAppRunAsUserParams struct {
-	RunAsUser int64
-	OwnerID   string
-	ID        uuid.UUID
+	RunAsUser    int64
+	OwnerID      string
+	ID           uuid.UUID
+	DeploymentID uuid.UUID
 }
 
-// Recorded by a build, which is the only thing that can discover it.
+// The user the app's image runs as, found by the build that made the image or
+// remembered on the deployment being gone back to. Guarded like SetBuiltImage,
+// because the two describe one image: a build that finishes after a rollback
+// would otherwise leave the older image running as the newer one's user.
 func (q *Queries) SetAppRunAsUser(ctx context.Context, arg SetAppRunAsUserParams) error {
-	_, err := q.db.Exec(ctx, setAppRunAsUser, arg.RunAsUser, arg.OwnerID, arg.ID)
+	_, err := q.db.Exec(ctx, setAppRunAsUser,
+		arg.RunAsUser,
+		arg.OwnerID,
+		arg.ID,
+		arg.DeploymentID,
+	)
 	return err
 }
 
@@ -1821,7 +1931,7 @@ const setDeploymentImage = `-- name: SetDeploymentImage :one
 UPDATE deployments
 SET image = $3
 WHERE owner_id = $1 AND id = $2
-RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status
+RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user
 `
 
 type SetDeploymentImageParams struct {
@@ -1852,6 +1962,8 @@ func (q *Queries) SetDeploymentImage(ctx context.Context, arg SetDeploymentImage
 		&i.FinishedAt,
 		&i.ReleaseLog,
 		&i.ReleaseStatus,
+		&i.AppliedAt,
+		&i.RunAsUser,
 	)
 	return i, err
 }

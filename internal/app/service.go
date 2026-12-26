@@ -184,6 +184,10 @@ type Deployment struct {
 	// than an approximation: apps.source is written by CreateApp and never
 	// updated, so it cannot have been anything else when this deploy ran.
 	Source string
+
+	// CanRollback is whether going back to this deployment would change
+	// anything and is likely to work: its image was live, and is not now.
+	CanRollback bool
 }
 
 // Ref converts an App to an orchestrator reference.
@@ -626,6 +630,13 @@ func (s *Service) Create(ctx context.Context, ownerID string, in CreateInput) (A
 	if err != nil {
 		return App{}, fmt.Errorf("app: record deployment: %w", err)
 	}
+	if created.Image != PendingImage {
+		if err := q.MarkDeploymentApplied(ctx, dbgen.MarkDeploymentAppliedParams{
+			OwnerID: ownerID, ID: deploy.ID, RunAsUser: created.RunAsUser,
+		}); err != nil {
+			return App{}, fmt.Errorf("app: record deployment: %w", err)
+		}
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return App{}, fmt.Errorf("app: commit: %w", err)
@@ -947,6 +958,9 @@ func (s *Service) Deployments(
 			ReleaseStatus: row.ReleaseStatus,
 			ReleaseLog:    row.ReleaseLog,
 			Source:        row.AppSource,
+
+			CanRollback: row.AppliedAt.Valid && row.Status != DeployFailed &&
+				row.Image != PendingImage && row.Image != row.AppImage,
 		}
 		if row.FinishedAt.Valid {
 			finished := row.FinishedAt.Time
@@ -1280,7 +1294,7 @@ func (s *Service) Scale(ctx context.Context, ownerID, name string, replicas int3
 	if !s.deployInFlight(ctx, ownerID, a.ID) {
 		id = s.beginDeployment(ctx, ownerID, updated, fmt.Sprintf("scale:%d", replicas))
 	}
-	err = s.apply(ctx, s.q, updated)
+	err = s.applyDeployment(ctx, updated, id)
 	// Recorded whichever way it went. A deploy that failed and left no trace is
 	// one nobody can find afterwards.
 	s.finishDeployment(ctx, ownerID, id, updated, err)
@@ -1328,7 +1342,7 @@ func (s *Service) Redeploy(ctx context.Context, ownerID, name string) error {
 	// "no release ran" and "this predates the column" looking alike.
 	s.recordRelease(ctx, ownerID, id, ReleaseSkipped, "")
 
-	err = s.apply(ctx, s.q, a)
+	err = s.applyDeployment(ctx, a, id)
 	s.finishDeployment(ctx, ownerID, id, a, err)
 	return err
 }
@@ -1427,7 +1441,7 @@ func (s *Service) deployInBackground(
 			err = ErrSuperseded
 		}
 		if err == nil {
-			err = s.apply(ctx, s.q, built)
+			err = s.applyDeployment(ctx, built, deployID)
 		}
 		if err == nil {
 			s.recordDeployedCommit(ctx, ownerID, a, deployID)

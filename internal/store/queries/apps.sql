@@ -82,6 +82,23 @@ SET image = $3
 WHERE owner_id = $1 AND id = $2
 RETURNING *;
 
+-- name: MarkDeploymentApplied :exec
+-- That the cluster accepted this deployment's image, whatever happened next.
+-- The only evidence that the image was ever live, so rollback goes by it.
+UPDATE deployments
+SET applied_at = now(), run_as_user = @run_as_user
+WHERE owner_id = @owner_id AND id = @id;
+
+-- name: PreviousDeployment :one
+-- What a rollback with no target goes back to: the last deployment that put a
+-- different image live. One marked failed was applied and never came up, so it is
+-- not a version anybody wants back.
+SELECT * FROM deployments
+WHERE owner_id = @owner_id AND app_id = @app_id
+  AND applied_at IS NOT NULL AND status <> 'failed' AND image <> @current_image
+ORDER BY applied_at DESC
+LIMIT 1;
+
 -- name: AppHasRunningDeployment :one
 -- Whether a deploy of this app is in flight — building, releasing or applying.
 SELECT EXISTS (
@@ -139,7 +156,7 @@ RETURNING *;
 -- Correct for old rows as well as new ones: apps.source is written by
 -- CreateApp and by nothing else, so an app's source cannot have been anything
 -- different when an earlier deployment ran.
-SELECT d.*, a.source AS app_source
+SELECT d.*, a.source AS app_source, a.image AS app_image
 FROM deployments d
 JOIN apps a ON a.id = d.app_id AND a.owner_id = d.owner_id
 WHERE d.owner_id = $1 AND d.app_id = $2
@@ -310,9 +327,20 @@ SELECT (
 SELECT id FROM apps WHERE owner_id = @owner_id AND id = @id FOR UPDATE;
 
 -- name: SetAppRunAsUser :exec
--- Recorded by a build, which is the only thing that can discover it.
+-- The user the app's image runs as, found by the build that made the image or
+-- remembered on the deployment being gone back to. Guarded like SetBuiltImage,
+-- because the two describe one image: a build that finishes after a rollback
+-- would otherwise leave the older image running as the newer one's user.
 UPDATE apps SET run_as_user = @run_as_user, updated_at = now()
-WHERE owner_id = @owner_id AND id = @id;
+WHERE apps.owner_id = @owner_id AND apps.id = @id
+  AND (
+    @deployment_id::uuid = '00000000-0000-0000-0000-000000000000'::uuid
+    OR EXISTS (
+      SELECT 1 FROM deployments d
+      WHERE d.id = @deployment_id AND d.owner_id = apps.owner_id
+        AND d.app_id = apps.id AND d.status = 'running'
+    )
+  );
 
 -- name: SetAppReleaseCommand :one
 UPDATE apps
@@ -414,6 +442,14 @@ RETURNING *;
 -- name: ReleaseDeployAttempt :exec
 UPDATE apps SET attempted_at = now() - interval '1 day'
 WHERE owner_id = @owner_id AND id = @id AND attempted_sha = @sha;
+
+-- Stops a poll from trying a commit again, because somebody has just rolled back
+-- and the retry would undo that. One count past the limit, which is where
+-- StopDeployAttempts leaves it: a webhook redelivered on purpose still gets
+-- through, and so does the next commit.
+-- name: HoldDeployAttempts :exec
+UPDATE apps SET attempt_count = 1 + @max_attempts::integer
+WHERE owner_id = @owner_id AND id = @id AND attempt_count > 0;
 
 -- Marks that polling has given up on a commit. One caller succeeds, once, so it
 -- is said once and not every five minutes for as long as the commit is there.

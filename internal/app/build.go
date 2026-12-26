@@ -224,7 +224,7 @@ func (s *Service) runBuild(
 	// time, not just this once.
 	if result.RunAsUser > 0 {
 		if err := s.q.SetAppRunAsUser(ctx, dbgen.SetAppRunAsUserParams{
-			OwnerID: ownerID, ID: a.ID, RunAsUser: result.RunAsUser,
+			OwnerID: ownerID, ID: a.ID, RunAsUser: result.RunAsUser, DeploymentID: deployID,
 		}); err != nil {
 			s.log.Warn("record the image's user", "error", err)
 		}

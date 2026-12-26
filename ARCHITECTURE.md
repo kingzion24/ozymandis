@@ -131,8 +131,8 @@ Member (read)                        Admin (write)
   GET  /apps                           DELETE /apps/{name}
   GET  /apps/{name}                    POST   /apps/{name}/deploy
   GET  /apps/{name}/status             POST   /apps/{name}/scale
-  GET  /apps/{name}/deployments        PUT    /apps/{name}/config
-  GET  .../deployments/{id}/build      
+  GET  /apps/{name}/deployments        POST   /apps/{name}/rollback
+  GET  .../deployments/{id}/build      PUT    /apps/{name}/config
   GET  /apps/{name}/secrets  (keys)    PUT    /apps/{name}/secrets
   GET  /apps/{name}/config             DELETE /apps/{name}/secrets/{key}
   GET  /apps/{name}/domains            POST   /apps/{name}/domains
@@ -177,7 +177,7 @@ stated goal of being readable in an afternoon.
 ```
 oz auth       oz apps      oz status    oz scale     oz releases
 oz config     oz deploy    oz secrets   oz logs      oz domains
-oz console    oz exec
+oz console    oz exec      oz rollback
 ```
 
 An `Env` carrying the resolved context and client is built once in `main`, so the
@@ -314,12 +314,25 @@ a build OR a release command ────► deployInBackground           (gorou
                                       ├─ runRelease     ──► §4.4   ◄── veto
                                       ├─ apply
                                       └─ endDeployment
+
+Rollback ─► an earlier image ───► apply ──► endDeployment      (synchronous)
 ```
 
 The release condition on that third branch is not an optimisation. Without it an
 image-sourced app's release command would never run at all — the synchronous
 branch applies directly, and the release hook lives in `deployInBackground`. An
 image app with migrations is an ordinary thing to have.
+
+**A rollback is a new deployment of an image that was live before**
+(`internal/app/rollback.go`). What was live is `deployments.applied_at`, written
+when an apply succeeds, because the status does not say: a deployment replaced
+during its build is `superseded` like one that served for a month, and its row
+names the image it was going to replace. The image's user is on the deployment for
+the same reason, since `apps.run_as_user` describes the newest build.
+
+It leaves `last_deployed_sha` alone. Polling compares that with the head of the
+branch, and a rollback that changed it would be undone by the next poll. A commit
+whose build it overtook is not retried by polling either.
 
 **The goroutine's context is detached from the request's**
 (`context.WithoutCancel`, capped at a 40-minute `deployTimeout`). A build

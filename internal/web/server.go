@@ -35,6 +35,7 @@ type Apps interface {
 	Create(ctx context.Context, ownerID string, in app.CreateInput) (app.App, error)
 	Scale(ctx context.Context, ownerID, name string, replicas int32) (app.App, error)
 	Redeploy(ctx context.Context, ownerID, name string) error
+	Rollback(ctx context.Context, ownerID, name string, target uuid.UUID) (app.Deployment, error)
 	Delete(ctx context.Context, ownerID, name string) error
 	Deployments(ctx context.Context, ownerID string, appID uuid.UUID, limit int32) ([]app.Deployment, error)
 
@@ -544,6 +545,7 @@ func (s *Server) Handler() http.Handler {
 
 			r.Post("/apps/{name}/scale", s.appScale)
 			r.Post("/apps/{name}/redeploy", s.appRedeploy)
+			r.Post("/apps/{name}/deployments/{id}/rollback", s.appRollback)
 
 			r.Get("/deployments", s.activity)
 
@@ -1045,6 +1047,25 @@ func (s *Server) appRedeploy(w http.ResponseWriter, r *http.Request) {
 			// page somebody expected, with the workload unchanged and nothing
 			// on screen to say so — which is how a broken deploy goes unnoticed.
 			s.log.Error("redeploy", slog.String("app", name), slog.String("error", err.Error()))
+			s.appActionFailed(w, r, name, "", err)
+			return
+		}
+	}
+	http.Redirect(w, r, "/apps/"+name, http.StatusSeeOther)
+}
+
+func (s *Server) appRollback(w http.ResponseWriter, r *http.Request) {
+	owner := identity.MustFromContext(r.Context())
+	name := chi.URLParam(r, "name")
+
+	target, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if s.apps != nil {
+		if _, err := s.apps.Rollback(r.Context(), owner.ID, name, target); err != nil {
+			s.log.Error("roll back", slog.String("app", name), slog.String("error", err.Error()))
 			s.appActionFailed(w, r, name, "", err)
 			return
 		}

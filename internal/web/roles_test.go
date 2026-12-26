@@ -282,6 +282,12 @@ func TestMemberCanDeployButNotDelete(t *testing.T) {
 		}
 	}
 
+	// A deployment that does not exist, so past the gate the answer is 404.
+	back := "/apps/" + rt.appName + "/deployments/" + uuid.NewString() + "/rollback"
+	if code := rt.postAs(t, back, rt.member).Code; code != http.StatusNotFound {
+		t.Errorf("POST %s as a member = %d, want 404: whoever may deploy may undo it", back, code)
+	}
+
 	del := "/apps/" + rt.appName + "/delete"
 	if code := rt.postAs(t, del, rt.member).Code; code != http.StatusForbidden {
 		t.Errorf("POST %s as a member = %d, want 403", del, code)

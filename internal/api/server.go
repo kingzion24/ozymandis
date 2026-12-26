@@ -31,6 +31,7 @@ type Apps interface {
 	Create(ctx context.Context, ownerID string, in app.CreateInput) (app.App, error)
 	Scale(ctx context.Context, ownerID, name string, replicas int32) (app.App, error)
 	Redeploy(ctx context.Context, ownerID, name string) error
+	Rollback(ctx context.Context, ownerID, name string, target uuid.UUID) (app.Deployment, error)
 	Delete(ctx context.Context, ownerID, name string) error
 	Deployments(ctx context.Context, ownerID string, appID uuid.UUID, limit int32) ([]app.Deployment, error)
 	BuildForDeployment(ctx context.Context, ownerID string, deployID uuid.UUID) (app.Build, error)
@@ -210,6 +211,7 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/apps", s.appCreate)
 			r.Delete("/apps/{name}", s.appDelete)
 			r.Post("/apps/{name}/deploy", s.appDeploy)
+			r.Post("/apps/{name}/rollback", s.appRollback)
 			r.Post("/apps/{name}/scale", s.appScale)
 			r.Put("/apps/{name}/resources", s.appResources)
 			r.Put("/apps/{name}/config", s.configPut)

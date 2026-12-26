@@ -202,6 +202,7 @@ if [ -n "${FULL:-}" ]; then
 	check "A private repository builds, and the build cannot read the registry's credential" private_dockerfile_build
 	check "A repository with no Dockerfile builds" buildpack_build
 	check "A signed webhook deploys, and a wrongly signed one is refused" webhook_deploys
+	check "A rollback puts the version before back" rollback_goes_back
 	known_fault "not written yet: publish it" "The image that takes app backups can be pulled by anybody" backup_image_is_public
 	check "A database comes back from a backup" database_comes_back
 	check "A volume comes back from a backup" volume_comes_back

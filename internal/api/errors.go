@@ -135,6 +135,12 @@ func writeServiceError(w http.ResponseWriter, log *slog.Logger, op string, err e
 	case errors.Is(err, app.ErrVolumeShrink):
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalid, err.Error())
 
+	case errors.Is(err, app.ErrCannotRollBack):
+		writeError(w, http.StatusUnprocessableEntity, CodeInvalid, err.Error())
+
+	case errors.Is(err, app.ErrSuperseded):
+		writeError(w, http.StatusConflict, CodeConflict, err.Error())
+
 	case errors.Is(err, app.ErrInvalidResources):
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalid, err.Error())
 

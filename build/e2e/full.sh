@@ -139,6 +139,15 @@ webhook_deploys() {
 	until_ok 300 answers api two || { build_log api; return 1; }
 }
 
+# The webhook has just replaced one with two.
+rollback_goes_back() {
+	local start=$SECONDS
+	oz rollback --app api --watch || return 1
+	until_ok 30 answers api one || { echo "rolled back, and it answers: $(visit api)"; return 1; }
+	echo "back in $((SECONDS - start))s"
+	api GET '/apps/api/deployments?limit=1' | grep -q '"release_status":"skipped"'
+}
+
 # Nothing delivers this one, so only a poll can find it. Polls are five minutes
 # apart. The first may only be taking note of what the webhook already brought.
 poll_deploys() {

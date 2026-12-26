@@ -230,7 +230,7 @@ func galleryPages() []galleryPage {
 		{ID: uuid.New(), Image: "nginx:alpine", Revision: "initial", Status: "running",
 			StartedAt: now.Add(-12 * time.Minute)},
 		{ID: uuid.New(), Image: "nginx:1.27", Revision: "redeploy", Status: "succeeded",
-			StartedAt: now.Add(-6 * 24 * time.Hour)},
+			CanRollback: true, StartedAt: now.Add(-6 * 24 * time.Hour)},
 		{ID: uuid.New(), Image: "nginx:1.26", Revision: "scale:4", Status: "failed",
 			Message: "readiness probe never passed", StartedAt: now.Add(-7 * 24 * time.Hour)},
 		{ID: uuid.New(), Image: "nginx:1.25", Revision: "redeploy", Status: "cancelled",

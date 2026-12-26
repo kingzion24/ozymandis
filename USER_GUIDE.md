@@ -387,6 +387,24 @@ oz scale --app web 3
 > second form silently ignores `--app` and then complains it was given three
 > arguments instead of one.
 
+### Going back to the version before
+
+```sh
+oz rollback --app web --watch            # the last different version that was live
+oz releases --app web                    # or pick one: ids are in the last column
+oz rollback --app web 3f0c…              # and name it
+```
+
+The dashboard has the same on the app's deployment list. Nothing is built, so it
+takes as long as the app takes to start.
+
+**Only the image goes back.** Variables, secrets, storage and databases stay as they
+are, and the release command does not run. If the bad version changed your database
+in a way the older one cannot read, a rollback will not help.
+
+Deploy on push carries on. The version you rolled back from is not deployed again, and
+the next push deploys as usual.
+
 ### Giving an app more than the default
 
 Every app starts on the namespace default until it asks for something else:

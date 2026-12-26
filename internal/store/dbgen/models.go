@@ -133,6 +133,8 @@ type Deployment struct {
 	FinishedAt    pgtype.Timestamptz
 	ReleaseLog    string
 	ReleaseStatus string
+	AppliedAt     pgtype.Timestamptz
+	RunAsUser     int64
 }
 
 type Domain struct {

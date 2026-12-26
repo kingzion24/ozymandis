@@ -257,6 +257,11 @@ type Querier interface {
 	// and comparing in Go: a check the caller performs is one a caller can skip,
 	// and Kubernetes cannot shrink a claim afterwards to undo it.
 	GrowVolume(ctx context.Context, arg GrowVolumeParams) (int64, error)
+	// Stops a poll from trying a commit again, because somebody has just rolled back
+	// and the retry would undo that. One count past the limit, which is where
+	// StopDeployAttempts leaves it: a webhook redelivered on purpose still gets
+	// through, and so does the next commit.
+	HoldDeployAttempts(ctx context.Context, arg HoldDeployAttemptsParams) error
 	// The list a person prunes from. Scoped by both user and team: a token is a
 	// credential of one person acting as one team, and listing another person's is
 	// neither useful nor theirs to see.
@@ -349,7 +354,14 @@ type Querier interface {
 	// first serialises those pairs, so two concurrent demotions cannot both see
 	// two owners and both proceed.
 	LockTeam(ctx context.Context, id string) (Team, error)
+	// That the cluster accepted this deployment's image, whatever happened next.
+	// The only evidence that the image was ever live, so rollback goes by it.
+	MarkDeploymentApplied(ctx context.Context, arg MarkDeploymentAppliedParams) error
 	MoveAppsWithoutProject(ctx context.Context, arg MoveAppsWithoutProjectParams) (int64, error)
+	// What a rollback with no target goes back to: the last deployment that put a
+	// different image live. One marked failed was applied and never came up, so it is
+	// not a version anybody wants back.
+	PreviousDeployment(ctx context.Context, arg PreviousDeploymentParams) (Deployment, error)
 	// A webhook saw this commit on the app's branch, whether or not it deployed it.
 	RecordSeenSHA(ctx context.Context, arg RecordSeenSHAParams) error
 	// Lets the next try through at once, when one was claimed and never started.
@@ -393,7 +405,10 @@ type Querier interface {
 	// cleared field behaves identically whether it was never set or set and then
 	// cleared.
 	SetAppResources(ctx context.Context, arg SetAppResourcesParams) (App, error)
-	// Recorded by a build, which is the only thing that can discover it.
+	// The user the app's image runs as, found by the build that made the image or
+	// remembered on the deployment being gone back to. Guarded like SetBuiltImage,
+	// because the two describe one image: a build that finishes after a rollback
+	// would otherwise leave the older image running as the newer one's user.
 	SetAppRunAsUser(ctx context.Context, arg SetAppRunAsUserParams) error
 	// Both together, because they are one decision.
 	//
