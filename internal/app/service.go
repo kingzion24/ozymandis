@@ -69,6 +69,10 @@ type App struct {
 	// state rather than from trusting the sender not to repeat itself.
 	LastDeployedSHA string
 
+	// SeenSHA is the head of the branch when a poll or a webhook last looked,
+	// deployed or not. Empty until then.
+	SeenSHA string
+
 	// DeployKeyPublic is the public half of the key that clones a private
 	// repository, for somebody to paste into their host's settings. The private
 	// half is sealed and never leaves the service.
@@ -1585,6 +1589,7 @@ func toApp(row dbgen.App) App {
 		Command:         row.Command,
 		AutoDeploy:      row.AutoDeploy,
 		LastDeployedSHA: row.LastDeployedSha,
+		SeenSHA:         row.PolledSha,
 		DeployKeyPublic: row.DeployKeyPublic,
 		ReleaseCommand:  row.ReleaseCommand,
 		Repo: Repo{

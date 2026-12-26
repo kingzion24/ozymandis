@@ -36,7 +36,7 @@ Tick a box in the same pull request that finishes the work.
 
 ### Part 2: deploying
 
-- [ ] [01 The poller never runs](01-poller-never-runs.md)
+- [x] [01 The poller never runs](01-poller-never-runs.md)
 - [ ] [02 A failed build is never retried](02-failed-build-never-retried.md)
 - [ ] [03 Default readiness check](03-default-readiness.md)
 - [ ] [05 Rollback](05-rollback.md)

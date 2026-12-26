@@ -16,6 +16,9 @@ type Querier interface {
 	// Appended rather than replaced, so a build streaming its output does not have
 	// to hold the whole log in memory to write any of it.
 	AppendBuildLog(ctx context.Context, arg AppendBuildLogParams) error
+	// A poll saw this commit. Succeeds for one caller only: every replica polls, and
+	// they all find the same new head.
+	ClaimSeenSHA(ctx context.Context, arg ClaimSeenSHAParams) (int64, error)
 	ClearClusterJoin(ctx context.Context) (int64, error)
 	ClearPlatformRegistry(ctx context.Context) error
 	// Forget every saved position in a project, so the next render lays it out
@@ -330,6 +333,8 @@ type Querier interface {
 	// two owners and both proceed.
 	LockTeam(ctx context.Context, id string) (Team, error)
 	MoveAppsWithoutProject(ctx context.Context, arg MoveAppsWithoutProjectParams) (int64, error)
+	// A webhook saw this commit on the app's branch, whether or not it deployed it.
+	RecordSeenSHA(ctx context.Context, arg RecordSeenSHAParams) error
 	RenameProject(ctx context.Context, arg RenameProjectParams) (Project, error)
 	ReplaceAppLinks(ctx context.Context, arg ReplaceAppLinksParams) error
 	// Hostnames that may actually be routed to, and whether the platform issued
@@ -344,6 +349,8 @@ type Querier interface {
 	// 00002. A caller that had only the hostname would have to re-derive it from
 	// the current app domain, which is the derivation that column exists to avoid.
 	RoutableHostsForApp(ctx context.Context, appID uuid.UUID) ([]RoutableHostsForAppRow, error)
+	// Switching on forgets the last head seen. It may be weeks old, and the next poll
+	// would take everything pushed since for news and deploy it.
 	SetAppAutoDeploy(ctx context.Context, arg SetAppAutoDeployParams) (App, error)
 	SetAppCommand(ctx context.Context, arg SetAppCommandParams) (App, error)
 	SetAppDeployKey(ctx context.Context, arg SetAppDeployKeyParams) error

@@ -332,9 +332,13 @@ SET release_status = @release_status,
     release_log    = @release_log
 WHERE owner_id = @owner_id AND id = @id;
 
+-- Switching on forgets the last head seen. It may be weeks old, and the next poll
+-- would take everything pushed since for news and deploy it.
 -- name: SetAppAutoDeploy :one
 UPDATE apps
-SET auto_deploy = @auto_deploy, updated_at = now()
+SET auto_deploy = @auto_deploy,
+    polled_sha  = CASE WHEN auto_deploy THEN polled_sha ELSE '' END,
+    updated_at  = now()
 WHERE owner_id = @owner_id AND id = @id
 RETURNING *;
 
@@ -350,6 +354,17 @@ WHERE owner_id = @owner_id AND id = @id;
 -- name: SetAppLastDeployedSHA :exec
 UPDATE apps SET last_deployed_sha = @last_deployed_sha, updated_at = now()
 WHERE owner_id = @owner_id AND id = @id;
+
+-- A webhook saw this commit on the app's branch, whether or not it deployed it.
+-- name: RecordSeenSHA :exec
+UPDATE apps SET polled_sha = @polled_sha
+WHERE owner_id = @owner_id AND id = @id;
+
+-- A poll saw this commit. Succeeds for one caller only: every replica polls, and
+-- they all find the same new head.
+-- name: ClaimSeenSHA :execrows
+UPDATE apps SET polled_sha = @polled_sha
+WHERE owner_id = @owner_id AND id = @id AND polled_sha = @previous_sha;
 
 -- Candidates a push might affect.
 --

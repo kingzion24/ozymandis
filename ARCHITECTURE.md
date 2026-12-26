@@ -76,7 +76,8 @@ facts decide almost everything:
 |---|---|
 | `OZYMANDIS_SECRET_KEY` is set | image registry, builds, add-node, stack templates, deploy-on-push, backups |
 | orchestrator implements `orchestrator.Builder` | building from a Git repository |
-| orchestrator implements `orchestrator.Runner` | release commands, backups, push polling |
+| orchestrator implements `orchestrator.Runner` | release commands, backups |
+| orchestrator implements `orchestrator.RemoteReader` | push polling |
 | orchestrator implements `NodeManager` | cordon / drain / remove node |
 | orchestrator implements `HTTPLogger` | per-request HTTP logs |
 
@@ -385,14 +386,22 @@ Three details carry the correctness:
   the difference between a useless status and a usable one.
 
 **`RunPoller`** — every five minutes, checks auto-deploy repositories for new
-commits. This is the fallback for installs GitHub cannot reach; an install with a
-working webhook simply finds nothing new on every pass. **One Job per pass, not
-one per app**: a single `git ls-remote` across every repository, printing one line
-each. A pod per app per five minutes would be twelve pods an hour for one app and
-rather a lot for twenty, on a cluster whose whole selling point is that it fits on
+commits. This is the fallback for installs GitHub cannot reach. **One Job per pass,
+not one per app**: `RemoteHeads` runs a `git ls-remote` for every repository of every
+team in a single pod, a few at a time with a limit on each, and prints one line per
+repository. A pod per app per five minutes would be twelve pods an hour for one app
+and rather a lot for twenty, on a cluster whose whole selling point is that it fits on
 a small machine. The control plane does not run `git` itself and has no business
 gaining a git binary — and the deploy key a private repository needs already has a
 path into a build pod.
+
+It deploys a head that is *new*, not one that differs from what is live.
+`apps.polled_sha` is the last head seen, by a poll or by a webhook, and
+`last_deployed_sha` is a separate fact: a webhook may have seen a commit and declined
+it for touching nothing in the app's directory. An empty `polled_sha` means "take
+note and deploy nothing", which is what keeps an upgrade, or switching deploy-on-push
+back on, from deploying anything by itself. Every replica polls, and the update that
+records a new head succeeds for only one of them.
 
 ### 4.6 Deploy on push
 

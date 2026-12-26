@@ -56,6 +56,7 @@ type App struct {
 	DeployKey       []byte
 	DeployKeyPublic string
 	LastDeployedSha string
+	PolledSha       string
 }
 
 type AppLink struct {

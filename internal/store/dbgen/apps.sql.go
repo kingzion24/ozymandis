@@ -33,6 +33,33 @@ func (q *Queries) AppHasRunningDeployment(ctx context.Context, arg AppHasRunning
 	return exists, err
 }
 
+const claimSeenSHA = `-- name: ClaimSeenSHA :execrows
+UPDATE apps SET polled_sha = $1
+WHERE owner_id = $2 AND id = $3 AND polled_sha = $4
+`
+
+type ClaimSeenSHAParams struct {
+	PolledSha   string
+	OwnerID     string
+	ID          uuid.UUID
+	PreviousSha string
+}
+
+// A poll saw this commit. Succeeds for one caller only: every replica polls, and
+// they all find the same new head.
+func (q *Queries) ClaimSeenSHA(ctx context.Context, arg ClaimSeenSHAParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimSeenSHA,
+		arg.PolledSha,
+		arg.OwnerID,
+		arg.ID,
+		arg.PreviousSha,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countApps = `-- name: CountApps :one
 SELECT count(*) FROM apps WHERE owner_id = $1
 `
@@ -51,7 +78,7 @@ INSERT INTO apps (
     repo_url, repo_branch, repo_subdir, command
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type CreateAppParams struct {
@@ -129,6 +156,7 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (App, erro
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -427,7 +455,7 @@ func (q *Queries) FinishDeployment(ctx context.Context, arg FinishDeploymentPara
 }
 
 const getApp = `-- name: GetApp :one
-SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha FROM apps
+SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha FROM apps
 WHERE owner_id = $1 AND name = $2
 `
 
@@ -473,12 +501,13 @@ func (q *Queries) GetApp(ctx context.Context, arg GetAppParams) (App, error) {
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
 
 const getAppByID = `-- name: GetAppByID :one
-SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha FROM apps
+SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha FROM apps
 WHERE owner_id = $1 AND id = $2
 `
 
@@ -524,6 +553,7 @@ func (q *Queries) GetAppByID(ctx context.Context, arg GetAppByIDParams) (App, er
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -575,7 +605,7 @@ func (q *Queries) GetTeamRow(ctx context.Context, id string) (Team, error) {
 }
 
 const listApps = `-- name: ListApps :many
-SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha FROM apps
+SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha FROM apps
 WHERE owner_id = $1
 ORDER BY name
 `
@@ -623,6 +653,7 @@ func (q *Queries) ListApps(ctx context.Context, ownerID string) ([]App, error) {
 			&i.DeployKey,
 			&i.DeployKeyPublic,
 			&i.LastDeployedSha,
+			&i.PolledSha,
 		); err != nil {
 			return nil, err
 		}
@@ -635,7 +666,7 @@ func (q *Queries) ListApps(ctx context.Context, ownerID string) ([]App, error) {
 }
 
 const listAutoDeployApps = `-- name: ListAutoDeployApps :many
-SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha FROM apps WHERE auto_deploy AND webhook_secret IS NOT NULL
+SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha FROM apps WHERE auto_deploy AND webhook_secret IS NOT NULL
 `
 
 // Candidates a push might affect.
@@ -688,6 +719,7 @@ func (q *Queries) ListAutoDeployApps(ctx context.Context) ([]App, error) {
 			&i.DeployKey,
 			&i.DeployKeyPublic,
 			&i.LastDeployedSha,
+			&i.PolledSha,
 		); err != nil {
 			return nil, err
 		}
@@ -700,7 +732,7 @@ func (q *Queries) ListAutoDeployApps(ctx context.Context) ([]App, error) {
 }
 
 const listAutoDeployAppsForOwner = `-- name: ListAutoDeployAppsForOwner :many
-SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha FROM apps WHERE owner_id = $1 AND auto_deploy
+SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha FROM apps WHERE owner_id = $1 AND auto_deploy
 `
 
 func (q *Queries) ListAutoDeployAppsForOwner(ctx context.Context, ownerID string) ([]App, error) {
@@ -746,6 +778,7 @@ func (q *Queries) ListAutoDeployAppsForOwner(ctx context.Context, ownerID string
 			&i.DeployKey,
 			&i.DeployKeyPublic,
 			&i.LastDeployedSha,
+			&i.PolledSha,
 		); err != nil {
 			return nil, err
 		}
@@ -945,11 +978,30 @@ func (q *Queries) LockAppForDeploy(ctx context.Context, arg LockAppForDeployPara
 	return id, err
 }
 
+const recordSeenSHA = `-- name: RecordSeenSHA :exec
+UPDATE apps SET polled_sha = $1
+WHERE owner_id = $2 AND id = $3
+`
+
+type RecordSeenSHAParams struct {
+	PolledSha string
+	OwnerID   string
+	ID        uuid.UUID
+}
+
+// A webhook saw this commit on the app's branch, whether or not it deployed it.
+func (q *Queries) RecordSeenSHA(ctx context.Context, arg RecordSeenSHAParams) error {
+	_, err := q.db.Exec(ctx, recordSeenSHA, arg.PolledSha, arg.OwnerID, arg.ID)
+	return err
+}
+
 const setAppAutoDeploy = `-- name: SetAppAutoDeploy :one
 UPDATE apps
-SET auto_deploy = $1, updated_at = now()
+SET auto_deploy = $1,
+    polled_sha  = CASE WHEN auto_deploy THEN polled_sha ELSE '' END,
+    updated_at  = now()
 WHERE owner_id = $2 AND id = $3
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetAppAutoDeployParams struct {
@@ -958,6 +1010,8 @@ type SetAppAutoDeployParams struct {
 	ID         uuid.UUID
 }
 
+// Switching on forgets the last head seen. It may be weeks old, and the next poll
+// would take everything pushed since for news and deploy it.
 func (q *Queries) SetAppAutoDeploy(ctx context.Context, arg SetAppAutoDeployParams) (App, error) {
 	row := q.db.QueryRow(ctx, setAppAutoDeploy, arg.AutoDeploy, arg.OwnerID, arg.ID)
 	var i App
@@ -995,6 +1049,7 @@ func (q *Queries) SetAppAutoDeploy(ctx context.Context, arg SetAppAutoDeployPara
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1004,7 +1059,7 @@ UPDATE apps
 SET command    = $1,
     updated_at = now()
 WHERE owner_id = $2 AND id = $3
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetAppCommandParams struct {
@@ -1050,6 +1105,7 @@ func (q *Queries) SetAppCommand(ctx context.Context, arg SetAppCommandParams) (A
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1083,7 +1139,7 @@ SET health_path     = $1,
     health_liveness = $2,
     updated_at      = now()
 WHERE owner_id = $3 AND id = $4
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetAppHealthParams struct {
@@ -1135,6 +1191,7 @@ func (q *Queries) SetAppHealth(ctx context.Context, arg SetAppHealthParams) (App
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1186,7 +1243,7 @@ UPDATE apps
 SET release_command = $1,
     updated_at      = now()
 WHERE owner_id = $2 AND id = $3
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetAppReleaseCommandParams struct {
@@ -1232,6 +1289,7 @@ func (q *Queries) SetAppReleaseCommand(ctx context.Context, arg SetAppReleaseCom
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1240,7 +1298,7 @@ const setAppReplicas = `-- name: SetAppReplicas :one
 UPDATE apps
 SET replicas = $3, updated_at = now()
 WHERE owner_id = $1 AND id = $2
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetAppReplicasParams struct {
@@ -1286,6 +1344,7 @@ func (q *Queries) SetAppReplicas(ctx context.Context, arg SetAppReplicasParams) 
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1298,7 +1357,7 @@ SET cpu_request    = $1,
     memory_limit   = $4,
     updated_at     = now()
 WHERE owner_id = $5 AND id = $6
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetAppResourcesParams struct {
@@ -1358,6 +1417,7 @@ func (q *Queries) SetAppResources(ctx context.Context, arg SetAppResourcesParams
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1385,7 +1445,7 @@ SET port       = $1,
     internal   = $2,
     updated_at = now()
 WHERE owner_id = $3 AND id = $4
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetAppServiceParams struct {
@@ -1449,6 +1509,7 @@ func (q *Queries) SetAppService(ctx context.Context, arg SetAppServiceParams) (A
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1481,7 +1542,7 @@ WHERE apps.owner_id = $2 AND apps.id = $3
         AND d.app_id = apps.id AND d.status = 'running'
     )
   )
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type SetBuiltImageParams struct {
@@ -1553,6 +1614,7 @@ func (q *Queries) SetBuiltImage(ctx context.Context, arg SetBuiltImageParams) (A
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }
@@ -1661,7 +1723,7 @@ SET image          = $3,
     memory_limit   = $9,
     updated_at     = now()
 WHERE owner_id = $1 AND id = $2
-RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha
+RETURNING id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha
 `
 
 type UpdateAppParams struct {
@@ -1723,6 +1785,7 @@ func (q *Queries) UpdateApp(ctx context.Context, arg UpdateAppParams) (App, erro
 		&i.DeployKey,
 		&i.DeployKeyPublic,
 		&i.LastDeployedSha,
+		&i.PolledSha,
 	)
 	return i, err
 }

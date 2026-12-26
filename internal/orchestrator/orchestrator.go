@@ -999,6 +999,31 @@ type Builder interface {
 	BuildState(ctx context.Context, jobName string) (BuildState, error)
 }
 
+// RemoteReader reports the commit at the head of each repository.
+//
+// Optional, like Builder: an orchestrator without it is a working one whose
+// installs need webhooks.
+type RemoteReader interface {
+	// RemoteHeads answers for as many repositories as it is asked about in one
+	// pass, keyed by RemoteRequest.Key. One that cannot be read is an entry with
+	// an Err; the error returned is for a pass that did not happen at all.
+	RemoteHeads(ctx context.Context, reqs []RemoteRequest) (map[string]RemoteHead, error)
+}
+
+// RemoteRequest names one branch of one repository.
+type RemoteRequest struct {
+	Key     string // the caller's id for the entry
+	RepoURL string
+	Ref     string
+	SSHKey  []byte // empty for a public repository
+}
+
+// RemoteHead is what was found there.
+type RemoteHead struct {
+	SHA string
+	Err string // why it could not be read; empty on success
+}
+
 // BuildState is what the cluster knows about a build.
 type BuildState struct {
 	// Found is false when there is no such Job. That means it finished and was

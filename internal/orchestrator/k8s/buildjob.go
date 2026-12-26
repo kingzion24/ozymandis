@@ -295,9 +295,8 @@ echo "Cloned $(git -C /workspace/src rev-parse --short HEAD)"
 	// host whose key CHANGES mid-life, which is the attack worth catching here;
 	// "no" would accept anything and is what most examples on the internet say.
 	c.Env = append(c.Env, corev1.EnvVar{
-		Name: "GIT_SSH_COMMAND",
-		Value: "ssh -i /ssh/id -o IdentitiesOnly=yes " +
-			"-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts",
+		Name:  "GIT_SSH_COMMAND",
+		Value: gitSSHCommand("/ssh/id"),
 	})
 	c.VolumeMounts = append(c.VolumeMounts,
 		corev1.VolumeMount{Name: sshVolume, MountPath: "/ssh", ReadOnly: true},
@@ -309,6 +308,13 @@ echo "Cloned $(git -C /workspace/src rev-parse --short HEAD)"
 		},
 	)
 	return c
+}
+
+// gitSSHCommand is how git reaches a private repository with one key and no
+// other. Shared with the poll, so there is one way to authenticate to a host.
+func gitSSHCommand(key string) string {
+	return "ssh -i " + key + " -o IdentitiesOnly=yes " +
+		"-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts"
 }
 
 // sshVolume is the name of the deploy-key volume.
