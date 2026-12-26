@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kingzion24/ozymandis/internal/domain"
+	"github.com/kingzion24/ozymandis/internal/egress"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
 	"github.com/kingzion24/ozymandis/internal/secret"
 	"github.com/kingzion24/ozymandis/internal/store/dbgen"
@@ -251,6 +252,12 @@ type Options struct {
 	// unavailable with the reason rather than offered and failed.
 	Builder Builder
 	Images  Images
+
+	// Egress knows which addresses the cluster's network policy leaves out of
+	// reach. Isolated says that policy applies to apps at all; builds are always
+	// fenced.
+	Egress   egress.Checker
+	Isolated bool
 }
 
 // Service manages app lifecycle.

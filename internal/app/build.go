@@ -139,6 +139,11 @@ func (s *Service) runBuild(
 		return "", err
 	}
 
+	egressNotes, err := s.checkBuildEgress(ctx, a, image)
+	if err != nil {
+		return "", err
+	}
+
 	row, err := s.q.CreateBuild(ctx, dbgen.CreateBuildParams{
 		OwnerID: ownerID, AppID: a.ID, DeploymentID: deployID,
 		RepoUrl: a.Repo.URL, RepoRef: a.Repo.Ref(),
@@ -175,6 +180,9 @@ func (s *Service) runBuild(
 		return "", fmt.Errorf("app: record build job: %w", err)
 	}
 
+	if egressNotes != "" {
+		req.Log(egressNotes)
+	}
 	result, buildErr := s.builder.Build(ctx, req)
 
 	status, message, pushed := BuildSucceeded, "", image

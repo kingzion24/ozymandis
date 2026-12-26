@@ -81,3 +81,8 @@ SELECT sqlc.embed(p), a.name AS app_name, a.namespace AS app_namespace,
 FROM backup_policies p
 JOIN apps a ON a.id = p.app_id
 ORDER BY p.owner_id, a.name;
+
+-- Every destination on the install, for the startup check of what the network
+-- policy blocks. The address only: nothing here needs a credential.
+-- name: ListBackupEndpoints :many
+SELECT DISTINCT endpoint FROM backup_destinations ORDER BY endpoint;

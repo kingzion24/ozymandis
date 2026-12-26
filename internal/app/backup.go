@@ -193,6 +193,13 @@ func (s *Service) SetBackupPolicy(
 		return err
 	}
 
+	// Not when switching off, which must work whatever the destination is.
+	if p.Enabled {
+		if err := s.checkBackupEgress(ctx, dest); err != nil {
+			return err
+		}
+	}
+
 	// Stored before the cluster is touched, and the cluster converged after.
 	// The other order would leave a schedule running against a policy nobody
 	// can see or change.
@@ -358,6 +365,9 @@ func (s *Service) backupContext(
 	if err != nil {
 		return App{}, backup.App{}, backup.Destination{}, nil, err
 	}
+	if err := s.checkBackupEgress(ctx, dest); err != nil {
+		return App{}, backup.App{}, backup.Destination{}, nil, err
+	}
 	ba, err := s.backupApp(ctx, a)
 	if err != nil {
 		return App{}, backup.App{}, backup.Destination{}, nil, err
@@ -396,6 +406,9 @@ func (s *Service) BackupDestination(
 func (s *Service) SetBackupDestination(
 	ctx context.Context, ownerID string, d backup.Destination,
 ) error {
+	if err := s.checkBackupEgress(ctx, d); err != nil {
+		return err
+	}
 	if err := backup.SaveDestination(ctx, s.q, s.keeper, ownerID, d); err != nil {
 		return err
 	}

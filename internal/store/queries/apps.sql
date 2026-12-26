@@ -363,3 +363,7 @@ SELECT * FROM apps WHERE auto_deploy AND webhook_secret IS NOT NULL;
 
 -- name: ListAutoDeployAppsForOwner :many
 SELECT * FROM apps WHERE owner_id = @owner_id AND auto_deploy;
+
+-- Every repository on the install, for the same check.
+-- name: ListRepoURLs :many
+SELECT DISTINCT repo_url FROM apps WHERE repo_url <> '' ORDER BY repo_url;

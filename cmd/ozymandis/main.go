@@ -21,6 +21,7 @@ import (
 	"github.com/kingzion24/ozymandis/internal/cluster"
 	"github.com/kingzion24/ozymandis/internal/config"
 	"github.com/kingzion24/ozymandis/internal/domain"
+	"github.com/kingzion24/ozymandis/internal/egress"
 	"github.com/kingzion24/ozymandis/internal/identity"
 	"github.com/kingzion24/ozymandis/internal/notify"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
@@ -146,7 +147,25 @@ func run() error {
 		// and an install that cannot make one says so rather than failing in a
 		// way that looks like the domain being wrong.
 		Resolver: domain.NetResolver{},
+		Egress:   egress.Checker{Allow: cfg.EgressAllow},
+		Isolated: cfg.IngressNamespace != "",
 	})
+
+	if len(cfg.EgressAllow) > 0 {
+		log.Info("apps and builds may reach these private addresses",
+			slog.Any(egress.Setting, cfg.EgressAllow))
+	}
+	// In the background: it looks names up, and a DNS server that does not
+	// answer must not hold up the dashboard.
+	go func() {
+		var host string
+		if keeper.Configured() {
+			if set, err := registry.New(pool, keeper, log).Settings(ctx); err == nil {
+				host = set.Host
+			}
+		}
+		apps.WarnBlockedEgress(ctx, host)
+	}()
 
 	if cfg.AppDomain != "" {
 		log.Info("per-app hostnames enabled",
@@ -389,6 +408,7 @@ func newOrchestrator(
 		InCluster:        cfg.KubeInCluster,
 		Kubeconfig:       cfg.Kubeconfig,
 		IngressNamespace: cfg.IngressNamespace,
+		EgressAllow:      cfg.EgressAllow,
 	}, log)
 	if err != nil {
 		// No usable cluster configuration at all. Everything that needs a

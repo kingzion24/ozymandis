@@ -214,7 +214,7 @@ const buildNetworkPolicyName = "ozymandis-build-isolation"
 //   - no ingress at all. Nothing legitimately connects *to* a build; leaving
 //     the rule list empty under an Ingress policy type denies all inbound.
 //
-//   - egress to DNS and the internet, with the cluster ranges carved out. A
+//   - egress to DNS and the internet, with every private range carved out. A
 //     build must reach the git host and the base-image registry, which are
 //     ordinary internet, and it never needs another tenant's pod.
 //
@@ -258,6 +258,7 @@ func (o *Orchestrator) buildEgressRules() []*networkingv1ac.NetworkPolicyEgressR
 	rules := []*networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration{
 		dnsEgressRule(), internetEgressRule(),
 	}
+	rules = append(rules, o.allowedEgressRules()...)
 	if o.ingressNamespace != "" {
 		rules = append(rules, networkingv1ac.NetworkPolicyEgressRule().
 			WithTo(networkingv1ac.NetworkPolicyPeer().

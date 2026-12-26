@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -35,6 +36,10 @@ type Config struct {
 	// policy applied without knowing the edge would take every public app
 	// offline.
 	IngressNamespace string
+
+	// EgressAllow is the private addresses apps and builds may reach, on top of
+	// the internet.
+	EgressAllow []netip.Prefix
 }
 
 // Orchestrator applies workloads to a single Kubernetes cluster.
@@ -63,6 +68,9 @@ type Orchestrator struct {
 	// ingressNamespace is the one namespace outside an owner's own that may
 	// reach their pods. Empty means network isolation is off.
 	ingressNamespace string
+
+	// egressAllow is added to every egress policy. See Config.EgressAllow.
+	egressAllow []netip.Prefix
 
 	log *slog.Logger
 }
@@ -106,6 +114,7 @@ func Connect(cfg Config, log *slog.Logger) (*Orchestrator, error) {
 	o := NewWithClient(client, log)
 	o.restCfg = restCfg
 	o.ingressNamespace = cfg.IngressNamespace
+	o.egressAllow = cfg.EgressAllow
 
 	// Best effort, like the metrics client: a cluster this cannot build a
 	// dynamic client for is still perfectly usable, it just cannot be asked to
@@ -204,5 +213,12 @@ func (o *Orchestrator) Ping(ctx context.Context) error {
 // any embedder holding its own clientset — never sees a Config.
 func (o *Orchestrator) WithIngressNamespace(ns string) *Orchestrator {
 	o.ingressNamespace = ns
+	return o
+}
+
+// WithEgressAllow sets the private addresses apps and builds may reach. A setter
+// for the same reason WithIngressNamespace is one.
+func (o *Orchestrator) WithEgressAllow(allow []netip.Prefix) *Orchestrator {
+	o.egressAllow = allow
 	return o
 }

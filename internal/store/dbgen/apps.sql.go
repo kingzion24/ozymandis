@@ -894,6 +894,31 @@ func (q *Queries) ListRecentDeployments(ctx context.Context, arg ListRecentDeplo
 	return items, nil
 }
 
+const listRepoURLs = `-- name: ListRepoURLs :many
+SELECT DISTINCT repo_url FROM apps WHERE repo_url <> '' ORDER BY repo_url
+`
+
+// Every repository on the install, for the same check.
+func (q *Queries) ListRepoURLs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRepoURLs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var repo_url string
+		if err := rows.Scan(&repo_url); err != nil {
+			return nil, err
+		}
+		items = append(items, repo_url)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAppForDeploy = `-- name: LockAppForDeploy :one
 SELECT id FROM apps WHERE owner_id = $1 AND id = $2 FOR UPDATE
 `

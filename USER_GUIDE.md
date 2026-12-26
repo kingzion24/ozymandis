@@ -513,6 +513,41 @@ that would black-hole your own traffic. So an install that never set it has no
 isolation, and setting it takes effect on each app's next deploy — existing apps
 keep running under the old arrangement until you deploy them.
 
+### What apps can connect to
+
+The same policy limits connections going out. An app can reach its own team's
+apps, DNS and the internet. It cannot reach another team's apps, the Kubernetes
+API, or anything on a private network: `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `100.64.0.0/10` (Tailscale and similar) and `169.254.0.0/16`
+(cloud metadata). Builds are always limited this way, even with no ingress
+namespace set.
+
+If your apps need something on a private network, list it and restart:
+
+```sh
+OZYMANDIS_EGRESS_ALLOW=192.168.1.20,100.101.102.0/24
+```
+
+Each app picks the change up on its next deploy. You need this for:
+
+- a storage server you back up to
+- a Git server or image registry that builds use
+- a database or API that your apps call
+- your own apps' public names, if they resolve to a private address, as they often
+  do on a home network
+- a DNS cache on `169.254.20.10`, if your cluster runs NodeLocal DNSCache
+
+A blocked connection times out rather than being refused. Ozymandis tells you about
+the ones it knows of: it refuses a private backup destination that is not listed,
+and its startup log names any saved destination, repository or registry that is
+blocked. It cannot see addresses inside your apps' variables.
+
+The policy cannot cover the server's own **public** address, because your apps may
+need to call their own public names there. If the dashboard's port should not be
+reachable from apps, close it with a firewall on the server.
+
+### Checking it
+
 K3s runs kube-router in-process, so NetworkPolicy is enforced with nothing extra
 to install. Verify with a pod in one namespace curling a service in another: it
 should hang and time out, not connect.

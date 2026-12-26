@@ -15,6 +15,7 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 
+	"github.com/kingzion24/ozymandis/internal/egress"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
 )
 
@@ -23,21 +24,6 @@ const limitRangeName = "ozymandis-defaults"
 
 // networkPolicyName is the isolation policy created in every app namespace.
 const networkPolicyName = "ozymandis-isolation"
-
-// The in-cluster address ranges egress is kept out of, so a workload reaches
-// the internet and its own owner's pods but not another tenant's Service, the
-// API server, or a neighbour's pod by raw address.
-//
-// These are the K3s defaults, and they match this cluster. An install that
-// changed `--cluster-cidr` / `--service-cidr` would change these to match;
-// they are constants rather than config because getting them wrong fails open
-// — too wide a range blocks legitimate egress, too narrow leaks the thing this
-// exists to contain — and that is a decision to make deliberately in a diff,
-// not from an environment variable nobody will revisit.
-const (
-	clusterPodCIDR     = "10.42.0.0/16"
-	clusterServiceCIDR = "10.43.0.0/16"
-)
 
 // EnsureNamespace creates or converges an owner's namespace.
 //
@@ -180,14 +166,16 @@ func applyOpts() metav1.ApplyOptions {
 // — an LLM API, a managed database, a payment provider — so that whole class of
 // outbound call keeps working with no change. What it may no longer do is open
 // a connection to another tenant's Service or pod, or to the Kubernetes API, by
-// raw in-cluster address: those ranges are carved out of the internet rule.
+// raw in-cluster address, or to anything else on a private network: those ranges
+// are carved out of the internet rule, and OZYMANDIS_EGRESS_ALLOW adds back what
+// an install needs.
 // Without that, the ingress rule was a front-door lock on a building whose back
 // wall was open — a pod could reach any other pod's port directly, and app auth
 // never saw the request. Three things stay reachable on purpose: DNS (or
 // nothing resolves), the owner's own namespaces (an app calling its own API or
-// worker), and everything outside the cluster.
+// worker), and the internet.
 //
-// One range this cannot carve out from here is the node's own address, where
+// One range this cannot carve out from here is the node's own public address, where
 // the control plane may be listening. That belongs to a host-level control —
 // binding Ozymandis to the loopback or the private network and a firewall rule
 // — because a node IP is not knowable, or stable, from inside a namespace spec.
@@ -251,7 +239,8 @@ func (o *Orchestrator) ensureNetworkPolicy(
 								orchestrator.LabelOwner: string(spec.Owner),
 							}))),
 				internetEgressRule(),
-			))
+			).
+			WithEgress(o.allowedEgressRules()...))
 
 	if _, err := o.client.NetworkingV1().NetworkPolicies(spec.Name).
 		Apply(ctx, policy, applyOpts()); err != nil {
@@ -281,14 +270,39 @@ func dnsEgressRule() *networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration {
 		)
 }
 
-// internetEgressRule allows everything outside the cluster and nothing inside
-// it: 0.0.0.0/0 with the pod and Service ranges carved out. That carve-out is
-// the whole point — it is what stops a pod dialling another tenant's Service or
-// the API server directly, while leaving genuine outbound calls untouched.
+// internetEgressRule allows the internet and nothing else: 0.0.0.0/0 with every
+// private range carved out. That carve-out is the whole point. It is what stops
+// a pod dialling another tenant's Service or the API server, a machine beside
+// the node, or the cloud provider's metadata service, while leaving genuine
+// outbound calls untouched.
+//
+// The cluster's own ranges are inside the first of them, at K3s's defaults. An
+// install that moved its pods outside private address space would have to add
+// them there.
 func internetEgressRule() *networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration {
+	except := make([]string, len(egress.Private))
+	for i, p := range egress.Private {
+		except[i] = p.String()
+	}
 	return networkingv1ac.NetworkPolicyEgressRule().
 		WithTo(networkingv1ac.NetworkPolicyPeer().
 			WithIPBlock(networkingv1ac.IPBlock().
 				WithCIDR("0.0.0.0/0").
-				WithExcept(clusterPodCIDR, clusterServiceCIDR)))
+				WithExcept(except...)))
+}
+
+// allowedEgressRules is what the operator has added back, as one rule of its
+// own: the ranges above stay whole, and reading the policy shows both what is
+// closed and what somebody chose to open.
+func (o *Orchestrator) allowedEgressRules() []*networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration {
+	if len(o.egressAllow) == 0 {
+		// Not an empty rule. A rule with no peers allows every destination.
+		return nil
+	}
+	rule := networkingv1ac.NetworkPolicyEgressRule()
+	for _, p := range o.egressAllow {
+		rule = rule.WithTo(networkingv1ac.NetworkPolicyPeer().
+			WithIPBlock(networkingv1ac.IPBlock().WithCIDR(p.String())))
+	}
+	return []*networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration{rule}
 }

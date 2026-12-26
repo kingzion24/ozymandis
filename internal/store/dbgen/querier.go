@@ -259,6 +259,9 @@ type Querier interface {
 	// whose secret verifies is acted on, which is why this returns them all.
 	ListAutoDeployApps(ctx context.Context) ([]App, error)
 	ListAutoDeployAppsForOwner(ctx context.Context, ownerID string) ([]App, error)
+	// Every destination on the install, for the startup check of what the network
+	// policy blocks. The address only: nothing here needs a credential.
+	ListBackupEndpoints(ctx context.Context) ([]string, error)
 	// Every policy an owner has, with the app it belongs to.
 	//
 	// Joined rather than returning app ids for the caller to look up one at a
@@ -302,6 +305,8 @@ type Querier interface {
 	// round trip per row. The join is on app_id AND owner_id: joining on app_id
 	// alone would be correct today and wrong the moment more than one owner exists.
 	ListRecentDeployments(ctx context.Context, arg ListRecentDeploymentsParams) ([]ListRecentDeploymentsRow, error)
+	// Every repository on the install, for the same check.
+	ListRepoURLs(ctx context.Context) ([]string, error)
 	// Every build still claiming to run, oldest first. Not owner-scoped: this
 	// feeds the reconciler, which is the platform settling its own records rather
 	// than a team reading theirs.
