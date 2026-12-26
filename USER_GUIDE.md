@@ -386,13 +386,22 @@ oz scale --app web 3
 
 ### Giving an app more than the default
 
-Every app starts on the namespace default — 100m CPU, 128Mi memory — until it
-asks for something else:
+Every app starts on the namespace default until it asks for something else:
+
+| | Request (reserved for it) | Limit (the most it may use) |
+|---|---|---|
+| CPU | 50m | 1 |
+| Memory | 128Mi | 512Mi |
+
+An app that goes over its memory limit is killed and restarted. The limits of all
+your apps together may add up to more memory than the server has; if they really
+use it all at once, the kernel kills something, most likely an app well over its
+request. Give an app that matters a memory request that matches what it uses.
 
 ```sh
 oz resources set --app web --cpu-request 250m --cpu-limit 500m \
     --memory-request 256Mi --memory-limit 512Mi
-oz status --app web           # shows the request/limit for cpu and memory
+oz status --app web           # shows any request/limit you have set
 oz resources set --app web --cpu-limit ""   # clears it back to the default
 ```
 

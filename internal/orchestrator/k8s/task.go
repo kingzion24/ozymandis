@@ -308,10 +308,10 @@ func taskPodSpec(spec orchestrator.TaskSpec) corev1.PodSpec {
 // taskResources is what every task container asks for and may use.
 //
 // Stated rather than left to the namespace LimitRange, whose default is sized
-// for a small web process: 128Mi. A task is a release command, a pg_dump piped
-// into restic, a restore — work that is short and heavy — and under that
-// default a migration or a backup was killed for memory with the app it
-// belonged to already given more. The request stays small so a task never
+// for a web process rather than for this. A task is a release command, a pg_dump piped
+// into restic, a restore — work that is short and heavy — and under the
+// default a migration or a backup can be killed for memory with the app it
+// belongs to already given more. The request stays small so a task never
 // fails to schedule on a busy node; the limit is where the room is.
 func taskResources() corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{

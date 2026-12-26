@@ -75,4 +75,5 @@ request and limit. A 2-core server would then schedule about two apps.
       128Mi/512Mi memory in `kubectl describe pod`
 - [ ] An app with only `--memory-limit 64Mi` starts
 - [ ] An app with only `--memory-request 1Gi` starts
-- [ ] The dashboard, `oz status` and the guide all show the new figures
+- [ ] The dashboard and the guide show the new figures (`oz status` prints only what an
+      app has set, on purpose)

@@ -85,6 +85,10 @@ func (o *Orchestrator) ensureLimitRange(
 	if err != nil {
 		return fmt.Errorf("k8s: default limits: %w", err)
 	}
+	defaultRequest, err := resourceList(limits.DefaultCPURequest, limits.DefaultMemoryRequest)
+	if err != nil {
+		return fmt.Errorf("k8s: default requests: %w", err)
+	}
 	maxLimit, err := resourceList(limits.MaxCPU, limits.MaxMemory)
 	if err != nil {
 		return fmt.Errorf("k8s: max limits: %w", err)
@@ -98,7 +102,7 @@ func (o *Orchestrator) ensureLimitRange(
 			corev1ac.LimitRangeItem().
 				WithType(corev1.LimitTypeContainer).
 				WithDefault(defaultLimit).
-				WithDefaultRequest(defaultLimit).
+				WithDefaultRequest(defaultRequest).
 				WithMax(maxLimit),
 		))
 

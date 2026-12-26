@@ -85,8 +85,18 @@ func TestEnsureNamespace(t *testing.T) {
 	if item.Type != corev1.LimitTypeContainer {
 		t.Errorf("limitrange type = %q, want Container", item.Type)
 	}
-	if got := item.Default.Cpu().String(); got != "100m" {
-		t.Errorf("default cpu = %q, want 100m", got)
+	// Four figures, not two used twice. A request is what the scheduler sets
+	// aside and a limit is the most a container may take: one number for both
+	// either starves an app at start or fills a small node with reservations.
+	for _, c := range []struct{ what, got, want string }{
+		{"default cpu limit", item.Default.Cpu().String(), "1"},
+		{"default memory limit", item.Default.Memory().String(), "512Mi"},
+		{"default cpu request", item.DefaultRequest.Cpu().String(), "50m"},
+		{"default memory request", item.DefaultRequest.Memory().String(), "128Mi"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want %q", c.what, c.got, c.want)
+		}
 	}
 	if got := item.Max.Memory().String(); got != "4Gi" {
 		t.Errorf("max memory = %q, want 4Gi", got)

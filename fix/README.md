@@ -28,7 +28,7 @@ Tick a box in the same pull request that finishes the work.
 
 ### Part 1: small, and protects what is running
 
-- [ ] [04 Default CPU and memory](04-default-resources.md)
+- [x] [04 Default CPU and memory](04-default-resources.md)
 - [ ] [07 Off-machine backup of the control plane](07-control-plane-backup.md)
 - [ ] [10 Release workflow](10-release-workflow.md)
 - [ ] [08 Private network egress](08-private-network-egress.md)

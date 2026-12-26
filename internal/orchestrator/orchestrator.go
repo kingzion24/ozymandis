@@ -113,20 +113,41 @@ func (s NamespaceSpec) Validate() error {
 // ResourceLimits expresses CPU and memory bounds using Kubernetes quantity
 // strings ("500m", "512Mi").
 type ResourceLimits struct {
-	DefaultCPU    string // applied to containers that request nothing
+	// The limit given to a container that sets none: the most it may use.
+	DefaultCPU    string
 	DefaultMemory string
-	MaxCPU        string // ceiling any single container may request
-	MaxMemory     string
+
+	// The request given to a container that sets none: what the scheduler
+	// reserves for it, whether or not it is used.
+	DefaultCPURequest    string
+	DefaultMemoryRequest string
+
+	MaxCPU    string // ceiling any single container may request
+	MaxMemory string
 }
 
 // DefaultLimits is the fallback applied when a NamespaceSpec leaves Limits
 // empty. Modest on purpose: a self-hoster running a single node should not have
 // one runaway container evict everything else.
+//
+// The request is far below the limit because they answer different questions.
+// One figure used to serve as both, 100m and 128Mi: a tenth of a core made an
+// ordinary Node or Python app take minutes to start, and many were killed for
+// memory before they had, which looks like a broken app. Raising that single
+// figure instead would reserve a whole core per idle app, and a two-core
+// server would fit about two.
+//
+// The cost is that limits can add up to more memory than the node has. When
+// that much is really in use the kernel kills something, most likely a
+// container well over its request — so an app that matters should be given a
+// request that matches what it uses.
 var DefaultLimits = ResourceLimits{
-	DefaultCPU:    "100m",
-	DefaultMemory: "128Mi",
-	MaxCPU:        "2",
-	MaxMemory:     "4Gi",
+	DefaultCPU:           "1",
+	DefaultMemory:        "512Mi",
+	DefaultCPURequest:    "50m",
+	DefaultMemoryRequest: "128Mi",
+	MaxCPU:               "2",
+	MaxMemory:            "4Gi",
 }
 
 // ParseCPUQuantity reads a Kubernetes CPU quantity — "500m" or "2" — as
@@ -188,13 +209,19 @@ func ParseMemoryQuantity(s string) (bytes int64, err error) {
 	return n, nil
 }
 
-// OrEmpty returns l, substituting DefaultLimits for any unset field.
+// OrDefaults returns l, substituting DefaultLimits for any unset field.
 func (l ResourceLimits) OrDefaults() ResourceLimits {
 	if l.DefaultCPU == "" {
 		l.DefaultCPU = DefaultLimits.DefaultCPU
 	}
 	if l.DefaultMemory == "" {
 		l.DefaultMemory = DefaultLimits.DefaultMemory
+	}
+	if l.DefaultCPURequest == "" {
+		l.DefaultCPURequest = DefaultLimits.DefaultCPURequest
+	}
+	if l.DefaultMemoryRequest == "" {
+		l.DefaultMemoryRequest = DefaultLimits.DefaultMemoryRequest
 	}
 	if l.MaxCPU == "" {
 		l.MaxCPU = DefaultLimits.MaxCPU
