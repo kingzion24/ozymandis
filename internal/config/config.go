@@ -162,6 +162,9 @@ type Config struct {
 	ResendAPIKey string
 	ResendFrom   string
 
+	// PruneImages removes old images from the registry.
+	PruneImages bool
+
 	// SessionTTL is how long a signed-in browser stays signed in.
 	SessionTTL time.Duration
 
@@ -198,6 +201,7 @@ func Load() (Config, error) {
 		SMTPFrom:        env("OZYMANDIS_SMTP_FROM", ""),
 		ResendAPIKey:    env("OZYMANDIS_RESEND_API_KEY", ""),
 		ResendFrom:      env("OZYMANDIS_RESEND_FROM", ""),
+		PruneImages:     envBool("OZYMANDIS_PRUNE_IMAGES", false),
 		SessionTTL:      envDuration("OZYMANDIS_SESSION_TTL", 720*time.Hour),
 		ShutdownTimeout: envDuration("OZYMANDIS_SHUTDOWN_TIMEOUT", 15*time.Second),
 		Debug:           envBool("OZYMANDIS_DEBUG", false),

@@ -17,6 +17,10 @@ import (
 // one named is not one.
 var ErrCannotRollBack = errors.New("app: cannot roll back")
 
+// errImagePruned is a version too old to still be in the registry.
+var errImagePruned = fmt.Errorf("%w: that version's image has been removed from the registry "+
+	"for its age. To have it back, deploy its commit again", ErrCannotRollBack)
+
 // applyDeployment applies an app and records that its image went live under this
 // deployment, which is what makes it something to roll back to.
 func (s *Service) applyDeployment(ctx context.Context, a App, deployID uuid.UUID) error {
@@ -131,6 +135,8 @@ func (s *Service) rollbackTarget(
 		return to, fmt.Errorf("app: read deployment: %w", err)
 	case !to.AppliedAt.Valid || to.Image == PendingImage:
 		return to, fmt.Errorf("%w: that deployment never went live", ErrCannotRollBack)
+	case to.ImagePrunedAt.Valid:
+		return to, errImagePruned
 	case to.Image == a.Image:
 		return to, fmt.Errorf("%w: that version is the current one", ErrCannotRollBack)
 	}
@@ -142,13 +148,8 @@ func (s *Service) rollbackTarget(
 func (s *Service) adoptImage(
 	ctx context.Context, a App, to dbgen.Deployment, id uuid.UUID,
 ) (App, error) {
-	switch _, err := s.q.SetBuiltImage(ctx, dbgen.SetBuiltImageParams{
-		OwnerID: a.OwnerID, ID: a.ID, Image: to.Image, DeploymentID: id,
-	}); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return a, ErrSuperseded
-	case err != nil:
-		return a, fmt.Errorf("app: record the image to go back to: %w", err)
+	if err := s.claimImage(ctx, a, to, id); err != nil {
+		return a, err
 	}
 	if err := s.q.SetAppRunAsUser(ctx, dbgen.SetAppRunAsUserParams{
 		OwnerID: a.OwnerID, ID: a.ID, RunAsUser: to.RunAsUser, DeploymentID: id,
@@ -168,4 +169,38 @@ func (s *Service) adoptImage(
 		return a, fmt.Errorf("app: hold automatic retries: %w", err)
 	}
 	return a, nil
+}
+
+// claimImage makes the image the app's, which is what keeps it from being removed.
+// It looks again whether it has been: that may have happened since the target was
+// chosen, and cannot happen while this holds the lock.
+func (s *Service) claimImage(ctx context.Context, a App, to dbgen.Deployment, id uuid.UUID) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("app: record the image to go back to: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // does nothing once committed
+	if err := lockImages(ctx, tx); err != nil {
+		return err
+	}
+	q := s.q.WithTx(tx)
+	now, err := q.GetDeployment(ctx, dbgen.GetDeploymentParams{OwnerID: a.OwnerID, ID: to.ID})
+	if err != nil {
+		return fmt.Errorf("app: read deployment: %w", err)
+	}
+	if now.ImagePrunedAt.Valid {
+		return errImagePruned
+	}
+	switch _, err := q.SetBuiltImage(ctx, dbgen.SetBuiltImageParams{
+		OwnerID: a.OwnerID, ID: a.ID, Image: to.Image, DeploymentID: id,
+	}); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ErrSuperseded
+	case err != nil:
+		return fmt.Errorf("app: record the image to go back to: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("app: record the image to go back to: %w", err)
+	}
+	return nil
 }

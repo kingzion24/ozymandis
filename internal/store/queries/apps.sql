@@ -96,6 +96,7 @@ WHERE owner_id = @owner_id AND id = @id;
 SELECT * FROM deployments
 WHERE owner_id = @owner_id AND app_id = @app_id
   AND applied_at IS NOT NULL AND status <> 'failed' AND image <> @current_image
+  AND image_pruned_at IS NULL
 ORDER BY applied_at DESC
 LIMIT 1;
 

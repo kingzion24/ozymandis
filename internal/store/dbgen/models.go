@@ -157,6 +157,7 @@ type Deployment struct {
 	ReleaseStatus string
 	AppliedAt     pgtype.Timestamptz
 	RunAsUser     int64
+	ImagePrunedAt pgtype.Timestamptz
 }
 
 type Domain struct {
@@ -191,6 +192,11 @@ type Membership struct {
 	OwnerID   string
 	Role      string
 	CreatedAt time.Time
+}
+
+type PendingImageDeletion struct {
+	Image    string
+	QueuedAt time.Time
 }
 
 type PlatformDn struct {

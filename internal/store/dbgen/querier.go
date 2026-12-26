@@ -132,6 +132,7 @@ type Querier interface {
 	//
 	// True for the nil id, for the reason given on SetBuiltImage.
 	DeploymentIsCurrent(ctx context.Context, arg DeploymentIsCurrentParams) (bool, error)
+	DropPendingImageDeletion(ctx context.Context, image string) error
 	// Written on a detached, bounded context at teardown.
 	//
 	// Scoped by owner as well as id: an audit row is not something a caller should
@@ -265,6 +266,9 @@ type Querier interface {
 	// StopDeployAttempts leaves it: a webhook redelivered on purpose still gets
 	// through, and so does the next commit.
 	HoldDeployAttempts(ctx context.Context, arg HoldDeployAttemptsParams) error
+	// Whether the app an image was built for is building another. Its result could
+	// turn out to be the same image under another name.
+	ImageHasBuildRunning(ctx context.Context, image string) (bool, error)
 	// The list a person prunes from. Scoped by both user and team: a token is a
 	// credential of one person acting as one team, and listing another person's is
 	// neither useful nor theirs to see.
@@ -311,6 +315,11 @@ type Querier interface {
 	ListDeployments(ctx context.Context, arg ListDeploymentsParams) ([]ListDeploymentsRow, error)
 	ListDomainsByApp(ctx context.Context, appID uuid.UUID) ([]Domain, error)
 	ListExecSessions(ctx context.Context, arg ListExecSessionsParams) ([]ListExecSessionsRow, error)
+	// Images nothing may remove: what any app runs or would run next, what a
+	// deployment has live or is working on, and what each app's last few versions
+	// were, so that they can be rolled back to. Not owner-scoped: one registry holds
+	// every team's images, and "in use" is a question about all of them.
+	ListKeptImages(ctx context.Context, keep int32) ([]string, error)
 	ListMembersOfTeam(ctx context.Context, ownerID string) ([]ListMembersOfTeamRow, error)
 	ListMembershipsForUser(ctx context.Context, userID uuid.UUID) ([]ListMembershipsForUserRow, error)
 	// The sessions that have not ended.
@@ -331,6 +340,10 @@ type Querier interface {
 	// Backed by the partial index on (owner_id) WHERE ended_at IS NULL.
 	ListOpenExecSessions(ctx context.Context, ownerID string) ([]ListOpenExecSessionsRow, error)
 	ListProjects(ctx context.Context, ownerID string) ([]ListProjectsRow, error)
+	// Images this install pushed and has not removed, kept or not. From the builds'
+	// own records and never from a listing of the registry, so an image that
+	// something else put there is not in it.
+	ListPushedImages(ctx context.Context) ([]string, error)
 	// Joined to apps so the activity feed can name the workload without a second
 	// round trip per row. The join is on app_id AND owner_id: joining on app_id
 	// alone would be correct today and wrong the moment more than one owner exists.
@@ -362,6 +375,7 @@ type Querier interface {
 	// That the cluster accepted this deployment's image, whatever happened next.
 	// The only evidence that the image was ever live, so rollback goes by it.
 	MarkDeploymentApplied(ctx context.Context, arg MarkDeploymentAppliedParams) error
+	MarkImagePruned(ctx context.Context, image string) error
 	MoveAppsWithoutProject(ctx context.Context, arg MoveAppsWithoutProjectParams) (int64, error)
 	// What a rollback with no target goes back to: the last deployment that put a
 	// different image live. One marked failed was applied and never came up, so it is
@@ -372,6 +386,7 @@ type Querier interface {
 	// has touched for a year still shows how it was built. octet_length reads the
 	// size a stored value has without fetching the value.
 	PruneBuildLogs(ctx context.Context, arg PruneBuildLogsParams) (int64, error)
+	QueueAppImageDeletions(ctx context.Context, arg QueueAppImageDeletionsParams) error
 	// Records that something is failing, and returns a row when it should be said:
 	// it was not failing in this way before, or a day has passed since it was last
 	// said. One statement, so that two replicas noticing together say it once.

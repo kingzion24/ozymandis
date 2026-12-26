@@ -148,6 +148,7 @@ func run() error {
 
 	apps := app.NewService(pool, orch, log, app.Options{
 		Alerter:         alerter,
+		PruneImages:     cfg.PruneImages,
 		Builder:         builder,
 		Images:          images,
 		AppDomain:       cfg.AppDomain,

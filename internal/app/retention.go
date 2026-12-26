@@ -78,6 +78,7 @@ func (s *Service) retain(ctx context.Context) error {
 	// running for as long as it goes on failing.
 	return errors.Join(
 		s.pruneBuildLogs(ctx),
+		s.pruneImages(ctx),
 		s.q.DeleteExpiredSessions(ctx),
 		s.q.DeleteExpiredAPITokens(ctx),
 	)

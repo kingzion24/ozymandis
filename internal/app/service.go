@@ -276,6 +276,10 @@ type Options struct {
 	// Alerter is told when a deploy or a backup fails, and when it works again.
 	// Nil means nobody is.
 	Alerter Alerter
+
+	// PruneImages has old images removed from the registry. Off, they are only
+	// listed in the log.
+	PruneImages bool
 }
 
 // Service manages app lifecycle.
@@ -964,7 +968,7 @@ func (s *Service) Deployments(
 			ReleaseLog:    row.ReleaseLog,
 			Source:        row.AppSource,
 
-			CanRollback: row.AppliedAt.Valid && row.Status != DeployFailed &&
+			CanRollback: row.AppliedAt.Valid && !row.ImagePrunedAt.Valid && row.Status != DeployFailed &&
 				row.Image != PendingImage && row.Image != row.AppImage,
 		}
 		if row.FinishedAt.Valid {
@@ -1598,7 +1602,7 @@ func (s *Service) Delete(ctx context.Context, ownerID, name string) error {
 	if err := s.orch.DeleteNamespace(ctx, a.Namespace); err != nil {
 		return err
 	}
-	if err := s.q.DeleteApp(ctx, dbgen.DeleteAppParams{OwnerID: ownerID, ID: a.ID}); err != nil {
+	if err := s.deleteAppRow(ctx, a); err != nil {
 		return fmt.Errorf("app: delete: %w", err)
 	}
 

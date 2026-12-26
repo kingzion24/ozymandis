@@ -408,6 +408,35 @@ in a way the older one cannot read, a rollback will not help.
 Deploy on push carries on. The version you rolled back from is not deployed again, and
 the next push deploys as usual.
 
+### Removing old images
+
+Every build leaves an image in your registry, and nothing removes them unless you
+ask for it:
+
+```sh
+OZYMANDIS_PRUNE_IMAGES=true
+```
+
+Without it, a line in the log once a day says how many could go and names some of
+them. With it, they are removed. Always kept: whatever an app runs, whatever a deploy
+is working on, and the last 10 versions of each app that went live, so that you can go
+back to them. An older version stays in the history and can no longer be rolled back
+to. The images of a deleted app go too.
+
+Only images that this install built are ever removed. Anything else in the same
+registry account is left alone.
+
+- **A registry you run yourself** has to allow it, with
+  `REGISTRY_STORAGE_DELETE_ENABLED=true`, and frees the disk only when it is told to
+  clean up. Do that while nothing is being pushed:
+
+  ```sh
+  docker exec <registry> registry garbage-collect /etc/docker/registry/config.yml
+  ```
+
+- **GitHub's registry** (`ghcr.io`) does not support this. Old images stay there, and
+  the log says so. Remove them on the package's page.
+
 ### Giving an app more than the default
 
 Every app starts on the namespace default until it asks for something else:

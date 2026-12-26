@@ -95,6 +95,6 @@ images.
 
 ## Done when
 
-- [ ] Against a local `registry:2`, old images go and every listed rollback works
-- [ ] Database size is stable over repeated builds in a test
-- [ ] The guide explains what is kept and how to turn image cleanup on
+- [x] Against a local `registry:2`, old images go and every listed rollback works
+- [x] Database size is stable over repeated builds in a test
+- [x] The guide explains what is kept and how to turn image cleanup on

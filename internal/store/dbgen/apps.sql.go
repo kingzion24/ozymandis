@@ -287,7 +287,7 @@ func (q *Queries) CreateApp(ctx context.Context, arg CreateAppParams) (App, erro
 const createDeployment = `-- name: CreateDeployment :one
 INSERT INTO deployments (owner_id, app_id, image, revision, status)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user
+RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user, image_pruned_at
 `
 
 type CreateDeploymentParams struct {
@@ -321,6 +321,7 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		&i.ReleaseStatus,
 		&i.AppliedAt,
 		&i.RunAsUser,
+		&i.ImagePrunedAt,
 	)
 	return i, err
 }
@@ -535,7 +536,7 @@ const finishDeployment = `-- name: FinishDeployment :one
 UPDATE deployments
 SET status = $3, message = $4, finished_at = now()
 WHERE owner_id = $1 AND id = $2 AND status = 'running'
-RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user
+RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user, image_pruned_at
 `
 
 type FinishDeploymentParams struct {
@@ -577,6 +578,7 @@ func (q *Queries) FinishDeployment(ctx context.Context, arg FinishDeploymentPara
 		&i.ReleaseStatus,
 		&i.AppliedAt,
 		&i.RunAsUser,
+		&i.ImagePrunedAt,
 	)
 	return i, err
 }
@@ -692,7 +694,7 @@ func (q *Queries) GetAppByID(ctx context.Context, arg GetAppByIDParams) (App, er
 }
 
 const getDeployment = `-- name: GetDeployment :one
-SELECT id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user FROM deployments
+SELECT id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user, image_pruned_at FROM deployments
 WHERE owner_id = $1 AND id = $2
 `
 
@@ -718,6 +720,7 @@ func (q *Queries) GetDeployment(ctx context.Context, arg GetDeploymentParams) (D
 		&i.ReleaseStatus,
 		&i.AppliedAt,
 		&i.RunAsUser,
+		&i.ImagePrunedAt,
 	)
 	return i, err
 }
@@ -955,7 +958,7 @@ func (q *Queries) ListAutoDeployAppsForOwner(ctx context.Context, ownerID string
 }
 
 const listDeployments = `-- name: ListDeployments :many
-SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, d.applied_at, d.run_as_user, a.source AS app_source, a.image AS app_image
+SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, d.applied_at, d.run_as_user, d.image_pruned_at, a.source AS app_source, a.image AS app_image
 FROM deployments d
 JOIN apps a ON a.id = d.app_id AND a.owner_id = d.owner_id
 WHERE d.owner_id = $1 AND d.app_id = $2
@@ -983,6 +986,7 @@ type ListDeploymentsRow struct {
 	ReleaseStatus string
 	AppliedAt     pgtype.Timestamptz
 	RunAsUser     int64
+	ImagePrunedAt pgtype.Timestamptz
 	AppSource     string
 	AppImage      string
 }
@@ -1015,6 +1019,7 @@ func (q *Queries) ListDeployments(ctx context.Context, arg ListDeploymentsParams
 			&i.ReleaseStatus,
 			&i.AppliedAt,
 			&i.RunAsUser,
+			&i.ImagePrunedAt,
 			&i.AppSource,
 			&i.AppImage,
 		); err != nil {
@@ -1029,7 +1034,7 @@ func (q *Queries) ListDeployments(ctx context.Context, arg ListDeploymentsParams
 }
 
 const listRecentDeployments = `-- name: ListRecentDeployments :many
-SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, d.applied_at, d.run_as_user, a.name AS app_name, a.namespace AS app_namespace, a.source AS app_source
+SELECT d.id, d.owner_id, d.app_id, d.image, d.revision, d.status, d.message, d.started_at, d.finished_at, d.release_log, d.release_status, d.applied_at, d.run_as_user, d.image_pruned_at, a.name AS app_name, a.namespace AS app_namespace, a.source AS app_source
 FROM deployments d
 JOIN apps a ON a.id = d.app_id AND a.owner_id = d.owner_id
 WHERE d.owner_id = $1
@@ -1056,6 +1061,7 @@ type ListRecentDeploymentsRow struct {
 	ReleaseStatus string
 	AppliedAt     pgtype.Timestamptz
 	RunAsUser     int64
+	ImagePrunedAt pgtype.Timestamptz
 	AppName       string
 	AppNamespace  string
 	AppSource     string
@@ -1087,6 +1093,7 @@ func (q *Queries) ListRecentDeployments(ctx context.Context, arg ListRecentDeplo
 			&i.ReleaseStatus,
 			&i.AppliedAt,
 			&i.RunAsUser,
+			&i.ImagePrunedAt,
 			&i.AppName,
 			&i.AppNamespace,
 			&i.AppSource,
@@ -1172,9 +1179,10 @@ func (q *Queries) MarkDeploymentApplied(ctx context.Context, arg MarkDeploymentA
 }
 
 const previousDeployment = `-- name: PreviousDeployment :one
-SELECT id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user FROM deployments
+SELECT id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user, image_pruned_at FROM deployments
 WHERE owner_id = $1 AND app_id = $2
   AND applied_at IS NOT NULL AND status <> 'failed' AND image <> $3
+  AND image_pruned_at IS NULL
 ORDER BY applied_at DESC
 LIMIT 1
 `
@@ -1205,6 +1213,7 @@ func (q *Queries) PreviousDeployment(ctx context.Context, arg PreviousDeployment
 		&i.ReleaseStatus,
 		&i.AppliedAt,
 		&i.RunAsUser,
+		&i.ImagePrunedAt,
 	)
 	return i, err
 }
@@ -1931,7 +1940,7 @@ const setDeploymentImage = `-- name: SetDeploymentImage :one
 UPDATE deployments
 SET image = $3
 WHERE owner_id = $1 AND id = $2
-RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user
+RETURNING id, owner_id, app_id, image, revision, status, message, started_at, finished_at, release_log, release_status, applied_at, run_as_user, image_pruned_at
 `
 
 type SetDeploymentImageParams struct {
@@ -1964,6 +1973,7 @@ func (q *Queries) SetDeploymentImage(ctx context.Context, arg SetDeploymentImage
 		&i.ReleaseStatus,
 		&i.AppliedAt,
 		&i.RunAsUser,
+		&i.ImagePrunedAt,
 	)
 	return i, err
 }

@@ -423,6 +423,15 @@ and the result, and `log_pruned_at` tells a removed log from one that was always
 Deployments and the record of who opened a shell are kept. An advisory lock leaves the
 work to one replica.
 
+It also removes old images from the registry, or with `OZYMANDIS_PRUNE_IMAGES` off says
+which it would. Candidates come from this install's own build records and never from a
+listing of the registry, since the account may be shared. A registry deletes by digest,
+which takes every tag of that image along, so an image goes only if nothing that is
+kept has its digest. What is kept is read again just before each delete, under a lock
+that a rollback takes too: it finds the image either there and now wanted, or recorded
+as gone in `image_pruned_at`. Deleting an app leaves its images in
+`pending_image_deletions`, because the rows that named them go with it.
+
 One more thing hangs off the reconciler, every quarter of an hour: **`CheckBackups`**
 asks the cluster how each scheduled backup has gone. A backup that never started has
 nobody to report it, so somebody has to go and look. A cluster that does not answer

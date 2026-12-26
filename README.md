@@ -235,6 +235,7 @@ without digging through logs.
 | `OZYMANDIS_APP_DOMAIN` | — | Apps get `<name>.<this>`. Point `*.<this>` at the cluster |
 | `OZYMANDIS_CERT_RESOLVER` | `letsencrypt` | Name of an ACME resolver **the ingress controller already has**. Wrong name = the controller's own certificate, silently. Empty = plain HTTP |
 | `OZYMANDIS_EGRESS_ALLOW` | — | Private addresses apps and builds may reach, such as `192.168.1.20` or `192.168.1.0/24`. Without it they reach only the internet and their own team's apps |
+| `OZYMANDIS_PRUNE_IMAGES` | `false` | Remove old images of your apps from the registry, once a day. Off, the log says what would go |
 | `OZYMANDIS_BASE_URL` | — | Public URL the dashboard is reached at. Optional; sign-in no longer depends on it |
 | `OZYMANDIS_SMTP_ADDR` / `OZYMANDIS_RESEND_API_KEY` | — | Mail transport, for alerts sent by email. Sign-in sends nothing |
 | `OZYMANDIS_DEBUG` | `false` | Verbose logging |
