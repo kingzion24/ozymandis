@@ -16,6 +16,23 @@ type Querier interface {
 	// Appended rather than replaced, so a build streaming its output does not have
 	// to hold the whole log in memory to write any of it.
 	AppendBuildLog(ctx context.Context, arg AppendBuildLogParams) error
+	// Takes the right to deploy one commit, or returns no row.
+	//
+	// One statement, because GitHub can deliver a push twice at the same moment and
+	// every replica polls. The second to arrive waits for the first one's row, then
+	// finds the commit already claimed.
+	//
+	// Refused when the commit is live, or went live inside a newer one (a count of
+	// 0). Refused while a deploy of the app is running, and in the moments between a
+	// claim and the row that says so; a minute is far longer than that takes, and
+	// short enough to get past if the process died in between.
+	//
+	// Everything else is allowed to a webhook, since a person redelivering one is
+	// asking for another try. A poll asks every few minutes whatever happens, so it
+	// also waits after each failure and gives up after max_attempts. The wait is
+	// counted from the failure and not from the start of the try: a build can take
+	// longer than the wait does.
+	ClaimDeployAttempt(ctx context.Context, arg ClaimDeployAttemptParams) (App, error)
 	// A poll saw this commit. Succeeds for one caller only: every replica polls, and
 	// they all find the same new head.
 	ClaimSeenSHA(ctx context.Context, arg ClaimSeenSHAParams) (int64, error)
@@ -335,6 +352,8 @@ type Querier interface {
 	MoveAppsWithoutProject(ctx context.Context, arg MoveAppsWithoutProjectParams) (int64, error)
 	// A webhook saw this commit on the app's branch, whether or not it deployed it.
 	RecordSeenSHA(ctx context.Context, arg RecordSeenSHAParams) error
+	// Lets the next try through at once, when one was claimed and never started.
+	ReleaseDeployAttempt(ctx context.Context, arg ReleaseDeployAttemptParams) error
 	RenameProject(ctx context.Context, arg RenameProjectParams) (Project, error)
 	ReplaceAppLinks(ctx context.Context, arg ReplaceAppLinksParams) error
 	// Hostnames that may actually be routed to, and whether the platform issued
@@ -349,13 +368,21 @@ type Querier interface {
 	// 00002. A caller that had only the hostname would have to re-derive it from
 	// the current app domain, which is the derivation that column exists to avoid.
 	RoutableHostsForApp(ctx context.Context, appID uuid.UUID) ([]RoutableHostsForAppRow, error)
-	// Switching on forgets the last head seen. It may be weeks old, and the next poll
-	// would take everything pushed since for news and deploy it.
+	// Switching on forgets the last head seen and the last commit tried. They may be
+	// weeks old, and the next poll would deploy whatever has been pushed since, or
+	// retry something nobody is waiting for.
 	SetAppAutoDeploy(ctx context.Context, arg SetAppAutoDeployParams) (App, error)
 	SetAppCommand(ctx context.Context, arg SetAppCommandParams) (App, error)
 	SetAppDeployKey(ctx context.Context, arg SetAppDeployKeyParams) error
+	// Records the commit a deployment put live, from what its build reported and not
+	// from what a push announced: the build takes the head of the branch, which may
+	// have moved on.
+	//
+	// Written only while that deployment is current, for the reason SetBuiltImage
+	// gives. The attempt is settled either way. If a different commit was attempted,
+	// a newer one went out in its place, and a redelivery of it must not build again.
+	SetAppDeployedSHA(ctx context.Context, arg SetAppDeployedSHAParams) error
 	SetAppHealth(ctx context.Context, arg SetAppHealthParams) (App, error)
-	SetAppLastDeployedSHA(ctx context.Context, arg SetAppLastDeployedSHAParams) error
 	SetAppNetworking(ctx context.Context, arg SetAppNetworkingParams) (int64, error)
 	SetAppPosition(ctx context.Context, arg SetAppPositionParams) (int64, error)
 	SetAppProject(ctx context.Context, arg SetAppProjectParams) (int64, error)
@@ -426,6 +453,9 @@ type Querier interface {
 	// Written BEFORE the stream opens, so a session that dies during attach has
 	// already been recorded. See 00025 for why the ordering is load-bearing.
 	StartExecSession(ctx context.Context, arg StartExecSessionParams) (ExecSession, error)
+	// Marks that polling has given up on a commit. One caller succeeds, once, so it
+	// is said once and not every five minutes for as long as the commit is there.
+	StopDeployAttempts(ctx context.Context, arg StopDeployAttemptsParams) (int64, error)
 	// Retires the deployments a new one replaces.
 	//
 	// Only rows that never reached a terminal state: a finished deployment already

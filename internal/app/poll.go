@@ -120,23 +120,30 @@ func (s *Service) pollOnce(ctx context.Context) error {
 // directory. With nothing seen before, it only takes note: the first pass after
 // an upgrade must not rebuild every app.
 //
+// The exception is a commit that was tried and failed. That one is not new, and
+// is tried again, a limited number of times.
+//
 // One gap is left open. A poll that reads a head in the seconds before its
 // webhook arrives deploys a monorepo app for a change that was not to it. The
 // cost is one needless build.
 func (s *Service) sawHead(ctx context.Context, a App, sha string) {
-	if sha == a.SeenSHA {
+	if sha != a.SeenSHA {
+		claimed, err := s.q.ClaimSeenSHA(ctx, dbgen.ClaimSeenSHAParams{
+			OwnerID: a.OwnerID, ID: a.ID, PolledSha: sha, PreviousSha: a.SeenSHA,
+		})
+		if err != nil {
+			s.log.Error("record the polled commit",
+				slog.String("app", a.Name), slog.String("error", err.Error()))
+			return
+		}
+		// Nothing claimed means another replica, or a webhook, got there first.
+		if claimed == 0 || a.SeenSHA == "" {
+			return
+		}
+	} else if sha != a.AttemptedSHA {
 		return
 	}
-	claimed, err := s.q.ClaimSeenSHA(ctx, dbgen.ClaimSeenSHAParams{
-		OwnerID: a.OwnerID, ID: a.ID, PolledSha: sha, PreviousSha: a.SeenSHA,
-	})
-	if err != nil {
-		s.log.Error("record the polled commit",
-			slog.String("app", a.Name), slog.String("error", err.Error()))
-		return
-	}
-	// Nothing claimed means another replica, or a webhook, got there first.
-	if claimed == 0 || a.SeenSHA == "" || sha == a.LastDeployedSHA {
+	if sha == a.LastDeployedSHA {
 		return
 	}
 	s.deployFromPoll(ctx, a, sha)
@@ -149,17 +156,14 @@ func (s *Service) sawHead(ctx context.Context, a App, sha string) {
 // rather than silently: somebody comparing webhook behaviour with poll
 // behaviour would otherwise find them inconsistent with no explanation.
 func (s *Service) deployFromPoll(ctx context.Context, a App, sha string) {
-	if err := s.q.SetAppLastDeployedSHA(ctx, dbgen.SetAppLastDeployedSHAParams{
-		OwnerID: a.OwnerID, ID: a.ID, LastDeployedSha: sha,
-	}); err != nil {
-		s.log.Error("record the polled commit",
+	refused, err := s.deployCommit(ctx, a, sha, true)
+	if err != nil {
+		s.log.Warn("deploy from poll failed",
 			slog.String("app", a.Name), slog.String("error", err.Error()))
 		return
 	}
-
-	if err := s.Redeploy(ctx, a.OwnerID, a.Name); err != nil {
-		s.log.Warn("deploy from poll failed",
-			slog.String("app", a.Name), slog.String("error", err.Error()))
+	if refused != "" {
+		s.sayIfStopped(ctx, a, sha)
 		return
 	}
 
@@ -170,4 +174,22 @@ func (s *Service) deployFromPoll(ctx context.Context, a App, sha string) {
 	}
 	s.log.Info(msg,
 		slog.String("app", a.Name), slog.String("commit", sha))
+}
+
+// sayIfStopped logs that polling has given up on a commit, once.
+func (s *Service) sayIfStopped(ctx context.Context, a App, sha string) {
+	stopped, err := s.q.StopDeployAttempts(ctx, dbgen.StopDeployAttemptsParams{
+		OwnerID: a.OwnerID, ID: a.ID, Sha: sha, MaxAttempts: maxPollAttempts,
+	})
+	if err != nil {
+		s.log.Error("record that retries stopped",
+			slog.String("app", a.Name), slog.String("error", err.Error()))
+		return
+	}
+	if stopped > 0 {
+		s.log.Warn("a commit failed to deploy every time, so polling has stopped trying it — "+
+			"press Redeploy on the app to try again, or push a new commit",
+			slog.String("app", a.Name), slog.String("owner", a.OwnerID),
+			slog.String("commit", sha), slog.Int("attempts", maxPollAttempts))
+	}
 }

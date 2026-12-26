@@ -57,6 +57,9 @@ type App struct {
 	DeployKeyPublic string
 	LastDeployedSha string
 	PolledSha       string
+	AttemptedSha    string
+	AttemptedAt     pgtype.Timestamptz
+	AttemptCount    int32
 }
 
 type AppLink struct {

@@ -63,11 +63,16 @@ type App struct {
 	// AutoDeploy makes a push to this app's branch deploy it.
 	AutoDeploy bool
 
-	// LastDeployedSHA is the commit last built, so a redelivered webhook does
+	// LastDeployedSHA is the commit that is live, so a redelivered webhook does
 	// not build it again. GitHub redelivers on its own schedule and a person can
 	// replay a delivery, so "have I already built this" must be answerable from
 	// state rather than from trusting the sender not to repeat itself.
 	LastDeployedSHA string
+
+	// AttemptedSHA is the commit a push or a poll last tried to deploy, and
+	// AttemptCount how many times. See ClaimDeployAttempt.
+	AttemptedSHA string
+	AttemptCount int32
 
 	// SeenSHA is the head of the branch when a poll or a webhook last looked,
 	// deployed or not. Empty until then.
@@ -1424,6 +1429,9 @@ func (s *Service) deployInBackground(
 		if err == nil {
 			err = s.apply(ctx, s.q, built)
 		}
+		if err == nil {
+			s.recordDeployedCommit(ctx, ownerID, a, deployID)
+		}
 
 		// Left alone rather than finished. The row already says 'superseded'
 		// with the time it was retired, and endDeployment would only try to
@@ -1589,6 +1597,8 @@ func toApp(row dbgen.App) App {
 		Command:         row.Command,
 		AutoDeploy:      row.AutoDeploy,
 		LastDeployedSHA: row.LastDeployedSha,
+		AttemptedSHA:    row.AttemptedSha,
+		AttemptCount:    row.AttemptCount,
 		SeenSHA:         row.PolledSha,
 		DeployKeyPublic: row.DeployKeyPublic,
 		ReleaseCommand:  row.ReleaseCommand,

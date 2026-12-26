@@ -170,7 +170,7 @@ func (q *Queries) GetProjectBySlug(ctx context.Context, arg GetProjectBySlugPara
 }
 
 const listAppsInProject = `-- name: ListAppsInProject :many
-SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha FROM apps
+SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha, attempted_sha, attempted_at, attempt_count FROM apps
 WHERE owner_id = $1 AND project_id = $2
 ORDER BY name
 `
@@ -224,6 +224,9 @@ func (q *Queries) ListAppsInProject(ctx context.Context, arg ListAppsInProjectPa
 			&i.DeployKeyPublic,
 			&i.LastDeployedSha,
 			&i.PolledSha,
+			&i.AttemptedSha,
+			&i.AttemptedAt,
+			&i.AttemptCount,
 		); err != nil {
 			return nil, err
 		}
@@ -236,7 +239,7 @@ func (q *Queries) ListAppsInProject(ctx context.Context, arg ListAppsInProjectPa
 }
 
 const listAppsWithoutProject = `-- name: ListAppsWithoutProject :many
-SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha FROM apps
+SELECT id, owner_id, name, namespace, image, replicas, port, cpu_request, cpu_limit, memory_request, memory_limit, created_at, updated_at, health_path, health_liveness, source, internal, project_id, canvas_x, canvas_y, https_only, cname_only, repo_url, repo_branch, repo_subdir, run_as_user, command, release_command, auto_deploy, webhook_secret, deploy_key, deploy_key_public, last_deployed_sha, polled_sha, attempted_sha, attempted_at, attempt_count FROM apps
 WHERE owner_id = $1 AND project_id IS NULL
 ORDER BY name
 `
@@ -290,6 +293,9 @@ func (q *Queries) ListAppsWithoutProject(ctx context.Context, ownerID string) ([
 			&i.DeployKeyPublic,
 			&i.LastDeployedSha,
 			&i.PolledSha,
+			&i.AttemptedSha,
+			&i.AttemptedAt,
+			&i.AttemptCount,
 		); err != nil {
 			return nil, err
 		}

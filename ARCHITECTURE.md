@@ -419,9 +419,24 @@ GitHub ──POST /webhooks/…──► VerifySignature ──► ParsePush ─
 - **The payload's `repository` field decides nothing.** Anybody can POST a body
   naming any repository; the signature is what proves which app a delivery is for.
   The field is read for logging and for a candidate lookup, and for nothing else.
-- `LastDeployedSHA` deduplicates. GitHub redelivers on its own schedule and a
-  person can replay a delivery, so "have I already built this" must be answerable
-  from state rather than from trusting the sender not to repeat itself.
+- **Which commit is live and which was last tried are two facts.**
+  `last_deployed_sha` is written after a successful apply, from the commit the build
+  reported: the build takes the head of the branch, which may be newer than the push
+  said. `attempted_sha` is what a push or a poll last claimed. Kept as one, a build
+  that failed for a passing reason was recorded as done and never tried again.
+- A deploy starts only for the caller that wins `ClaimDeployAttempt`, one `UPDATE`
+  that returns a row or does not. GitHub can deliver the same push twice at once and
+  every replica polls, so asking first and writing afterwards would let both through.
+
+  | The commit | Webhook | Poll |
+  |---|---|---|
+  | is live, or went out inside a newer one | no | no |
+  | is being deployed | no | no |
+  | was tried and failed | yes | after 5 minutes, then 30, then no more |
+  | was never tried | yes | only if it is a new head (§4.5) |
+
+  A redelivered webhook is a person asking for another try. A poll has nobody behind
+  it, and without a limit would build a commit that cannot compile every five minutes.
 - `commits` is a **pointer** to a slice, because absent and empty are different
   and the difference decides whether a monorepo app with a `subdir` builds.
 
