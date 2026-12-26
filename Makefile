@@ -129,6 +129,18 @@ test-control-plane-backup: ## Run the control plane backup against S3 storage an
 		docker network rm $(CP_BACKUP_NET) >/dev/null 2>&1; \
 		exit $$code
 
+# A whole install in containers, driven through oz and the dashboard and then
+# thrown away. Needs Docker, Go, curl and k3d. KEEP=1 leaves it running.
+export K3D ?= k3d
+
+.PHONY: e2e
+e2e: ## Test a real install: image apps only, a few minutes
+	build/e2e/smoke.sh
+
+.PHONY: e2e-full
+e2e-full: ## The same, plus builds, private repositories and backups
+	FULL=1 build/e2e/smoke.sh
+
 .PHONY: vet
 vet: ## Run go vet
 	$(GO) vet ./...

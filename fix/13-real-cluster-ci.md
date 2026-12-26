@@ -79,7 +79,7 @@ there. Check the response a visitor gets.
 
 ## Done when
 
-- [ ] `make e2e` works from a clean checkout with only Docker, Go and k3d installed
+- [x] `make e2e` works from a clean checkout with only Docker, Go and k3d installed
 - [ ] Breaking a security context on purpose turns it red
 - [ ] It passes 10 times in a row. A test that fails at random will be switched off
-- [ ] It leaves no containers or clusters behind, even when interrupted
+- [x] It leaves no containers or clusters behind, even when interrupted

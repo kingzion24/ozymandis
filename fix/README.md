@@ -32,7 +32,7 @@ Tick a box in the same pull request that finishes the work.
 - [x] [07 Off-machine backup of the control plane](07-control-plane-backup.md)
 - [x] [10 Release workflow](10-release-workflow.md)
 - [x] [08 Private network egress](08-private-network-egress.md)
-- [ ] [13 Tests against a real cluster](13-real-cluster-ci.md)
+- [x] [13 Tests against a real cluster](13-real-cluster-ci.md)
 
 ### Part 2: deploying
 

@@ -1,0 +1,54 @@
+name: e2e
+
+# An install of its own, in containers, driven the way a person drives one. The
+# unit tests use a fake Kubernetes, which accepts any object and runs nothing.
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request makes the older run pointless.
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 60 }}
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The version build/e2e/lib.sh names, and the sum its release published.
+      - name: Install k3d
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/k3d" https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64
+          echo "dbaa79a76ace7f4ca230a1ff41dc7d8a5036a8ad0309e9c54f9bf3836dbe853e  $RUNNER_TEMP/k3d" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/k3d"
+
+      # Builds, private repositories and backups pull several large images, so
+      # they run nightly and when somebody asks.
+      - name: Run
+        env:
+          LOGS: ${{ runner.temp }}/e2e-logs
+          TARGET: ${{ github.event_name == 'pull_request' && 'e2e' || 'e2e-full' }}
+        run: make "$TARGET" K3D="$RUNNER_TEMP/k3d"
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-logs
+          path: ${{ runner.temp }}/e2e-logs
+          retention-days: 7

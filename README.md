@@ -414,6 +414,8 @@ cached in a column that can go stale.
 ```bash
 make assets     # templ codegen + Tailwind
 make check      # vet + tests
+make e2e        # a real install in containers, 5 to 10 minutes. Needs Docker and k3d
+make e2e-full   # the same with builds, private repositories and backups
 make build
 make dev        # rebuild and run
 ```
