@@ -67,6 +67,18 @@ missing_image_says_why() {
 	until_ok 45 says_why missing 'pull|image' || { oz status --app missing | tail -1; return 1; }
 }
 
+# The app listens on 8080. Reached or not, it used to count as deployed.
+port_decides_readiness() {
+	local app
+	for app in misplaced:9999 worker:0; do
+		api POST /apps -d "{\"name\":\"${app%:*}\",\"source\":\"image\",\"image\":\"$APP_IMG\",
+			\"port\":${app#*:},\"replicas\":1}" >/dev/null || return 1
+	done
+	until_ok 60 rolled_out worker || { echo "a worker with no port never became ready"; return 1; }
+	until_ok 45 says_why misplaced 'listening on port 9999' || { oz status --app misplaced | tail -1; return 1; }
+	if rolled_out misplaced; then echo "nothing listens on its port, and it is called ready"; return 1; fi
+}
+
 # The answer comes from the variable, so a new answer is the process having it.
 secret_reaches_the_process() { set_greeting web "second"; }
 
@@ -172,11 +184,12 @@ fi
 install_up
 
 check "An image app deploys and answers at its address" deploys_and_answers
-known_fault 03 "A slow starter gets no requests until it listens" start_is_covered
-known_fault 03 "An image that does not exist says why" missing_image_says_why
+check "A slow starter gets no requests until it listens" start_is_covered
+check "An image that does not exist says why" missing_image_says_why
+check "An app on the wrong port is not called ready, and a worker with none is" port_decides_readiness
 check "Changing a secret reaches the running process" secret_reaches_the_process
 check "An image that runs as root is refused" root_image_is_refused
-known_fault 03 "An image that runs as root says why it was refused" root_image_says_why
+check "An image that runs as root says why it was refused" root_image_says_why
 check "A volume attaches to a running app and survives a redeploy" volume_survives_a_redeploy
 check "One team's app cannot reach another team's" teams_are_apart
 check "An app connects to a Postgres app with the string it was given" postgres_connects

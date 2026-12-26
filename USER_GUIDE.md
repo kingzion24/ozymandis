@@ -693,14 +693,20 @@ journalctl -u ozymandis -n 100 --no-pager
 | Symptom | Usually |
 |---|---|
 | `ImagePullBackOff` | A private image and a registry credential that did not load. The deploy now fails with the registry named rather than deferring it to the pod. |
-| Pods never become ready | The readiness path returns non-200. Probes allow 3s per check, every 10s, 3 failures. A probe that checks a slow dependency fails as a timeout rather than as what it found. |
+| Pods never become ready, no health path set | Nothing is listening on the app's port, or it listens on `127.0.0.1` only. For a worker that takes no traffic, set the port to `0`. |
+| Pods never become ready, health path set | The readiness path returns non-200. Probes allow 3s per check, every 10s, 3 failures. A probe that checks a slow dependency fails as a timeout rather than as what it found. |
 | Restart loop | A liveness probe checking an external dependency. Liveness restarts the container, so wiring a database into it turns one outage into a restart loop that cannot recover. Check dependencies in readiness, not liveness. |
 | Deploy "succeeds", old code serving | You waited for a pod, not for the rollout. Use `oz deploy --watch`. |
 | A secret change did nothing | Fixed — setting a secret rolls the pods. If you are on an older build, redeploy. |
 | Certificate never issues | Port 80 unreachable, or DNS not pointing here yet. |
 | App unreachable but running | `internal = true`, or DNS, or the wildcard record is missing. |
 
-**A word on probes.** Readiness decides whether an instance takes traffic;
+`oz status` and the failed deployment both say which of these it is: an image that
+could not be pulled, one that runs as root, a crash, running out of memory, or a port
+nothing listens on.
+
+**A word on probes.** An app with no health path is ready once something is listening
+on its port. Set a path when your app listens before it can answer. Readiness decides whether an instance takes traffic;
 liveness decides whether it gets killed. Check hard dependencies in readiness
 and nothing external in liveness. An instance that cannot reach its database
 should stop taking requests, not be restarted into a loop.

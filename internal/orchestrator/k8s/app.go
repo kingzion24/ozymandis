@@ -213,12 +213,23 @@ func (o *Orchestrator) container(
 
 	// Readiness first: it is what keeps traffic away from a container that is
 	// not serving yet, which is the whole of what most workloads need.
-	if spec.HealthPath != "" {
+	//
+	// With no path to ask for, the port is tried instead. Without either, a
+	// container counts as ready the moment it starts: every deploy sends
+	// visitors to a process that is not listening yet, and an app on the wrong
+	// port is reported as deployed. Not an HTTP request for "/", which plenty of
+	// healthy apps answer with a redirect or a 404 and a database not at all.
+	// And never a liveness probe nobody asked for, because that one restarts
+	// things.
+	switch {
+	case spec.HealthPath != "":
 		c = c.WithReadinessProbe(httpProbe(spec, readinessFailures, 0))
 		if spec.Liveness {
 			c = c.WithLivenessProbe(
 				httpProbe(spec, livenessFailures, livenessInitialDelaySeconds))
 		}
+	case spec.Port > 0:
+		c = c.WithReadinessProbe(tcpProbe(spec, readinessFailures))
 	}
 
 	// envFrom rather than literals: the values stay in the Secret and out of
@@ -401,6 +412,11 @@ func (o *Orchestrator) AppStatus(
 		}
 	}
 
+	if desired > 0 && !status.RolloutComplete {
+		if reason := o.waitingReason(ctx, ref); reason != "" {
+			status.Message = reason
+		}
+	}
 	return status, nil
 }
 

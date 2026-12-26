@@ -890,7 +890,8 @@ templ appSettings(d AppDetailData) {
 					<label class="label" for="health-path">Path</label>
 					<input class="control mono" id="health-path" name="health_path" value={ a.HealthPath } placeholder="/healthz"/>
 					<span class="hint">
-						An HTTP GET on this app's own port. Empty means no probe.
+						An HTTP GET on this app's own port. Empty means the app is ready
+						once something is listening on that port.
 					</span>
 				</div>
 				<label class="flex items-center gap-2 pb-6 text-[12.5px]">
