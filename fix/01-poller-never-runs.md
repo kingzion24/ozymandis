@@ -24,6 +24,16 @@ the first probably stops it working anywhere.
 4. **Private repositories cannot be read.** The deploy key is never passed, and
    the script sends git's errors to `/dev/null`, so nothing says so.
 
+Fixing those four switches on a fifth, which is harmless only because the poller
+does not run today:
+
+5. **It deploys what the webhook declined.** `main.go` starts the poller on every
+   install, with or without working webhooks. A pass deploys any app whose branch
+   head differs from `last_deployed_sha`. When `ShouldDeploy` declines a push that
+   touched nothing in the app's subdirectory, it records nothing, so the next pass
+   would deploy it. The first pass would also rebuild every auto-deploy app whose
+   stored commit is empty or old.
+
 `poll_test.go` only covers `parseLsRemote` and `envKey`.
 
 ## Confirm first
@@ -67,6 +77,24 @@ type RemoteHead struct {
 
 Key results by app id. Two teams may both have an app called `api`.
 
+**Deploy a head that is new, not a head that is different.** Add
+`apps.polled_sha`: the branch head most recently seen, by a poll or a webhook. It is
+separate from `last_deployed_sha`, because seeing a commit is not deploying it.
+
+| Situation | Poller |
+|---|---|
+| `polled_sha` is empty | record the head, deploy nothing |
+| head equals `polled_sha` or `last_deployed_sha` | nothing |
+| any other head | record it, then deploy |
+
+A verified webhook for the tracked branch records its commit whether or not it
+deploys. Clear `polled_sha` when auto-deploy is switched on and when the repository
+or branch changes, so an old value does not cause a surprise deploy.
+
+One gap remains: a poll that reads the head in the seconds before the webhook for it
+arrives still deploys a monorepo app for an unrelated change. The cost is one
+needless build. Say so in the comment.
+
 ## Steps
 
 1. Add the interface and types.
@@ -98,7 +126,11 @@ Key results by app id. Two teams may both have an app called `api`.
    `PollInterval`. Read a few at once inside the script if needed.
 5. Delete `lsRemote`, `parseLsRemote`, `envKey` and `pollImage`. Move their useful
    tests to the new parser.
-6. Update `RunPoller`'s startup message, its comment, and section 4.5 of
+6. Migration: add `polled_sha text NOT NULL DEFAULT ''` to `apps`. No backfill: an
+   empty value is what makes the first pass a baseline. Apply the table above in
+   `pollOnce`, and record the commit in `deployFromPush` after the signature and
+   branch checks.
+7. Update `RunPoller`'s startup message, its comment, and section 4.5 of
    `ARCHITECTURE.md`.
 
 ## Tests
@@ -106,6 +138,12 @@ Key results by app id. Two teams may both have an app called `api`.
 - **One Job:** three apps owned by two teams produce one call containing three
   requests. This must fail on the old code.
 - **Same name:** two teams each with an app called `api` get their own results.
+- **First pass:** an app with an empty `polled_sha` is recorded and not deployed. The
+  next new head deploys.
+- **Declined push:** a push outside the app's subdirectory, followed by a poll that
+  reports the same head, starts nothing.
+- **Switching on:** auto-deploy turned off, commits pushed, turned on again: the next
+  pass deploys nothing.
 - **The pod can start:** the Job built by the k8s package has a non-root
   `runAsUser`. Check the pod spec itself.
 - **Keys:** a private app's key is mounted with mode `0400` and appears in no
@@ -123,5 +161,6 @@ The first two tests must catch it.
 - [ ] A pass over any number of apps creates one Job
 - [ ] On a local cluster, a commit to a public repository deploys through polling
 - [ ] On a local cluster, a commit to a private repository deploys through polling
+- [ ] Upgrading an install with working webhooks starts no deploys by itself
 - [ ] A repository that cannot be read is logged with a reason
 - [ ] No Job or Secret is left behind after a pass

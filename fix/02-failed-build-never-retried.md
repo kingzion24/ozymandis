@@ -40,7 +40,11 @@ The rules for starting a deploy of commit X:
 | X is live | no | no |
 | X is being deployed now | no | no |
 | X was tried and failed | yes | yes, after a delay, at most 3 tries in total |
-| X was never tried | yes | yes |
+| X was never tried | yes | as file 01: only when it is a new head |
+
+File 01's `polled_sha` stops the poller acting twice on one head. A commit that was
+tried and failed is the exception: when `attempted_sha` equals the head, the poller
+follows this table and ignores `polled_sha`.
 
 A person redelivering a webhook has asked for a retry, so it always gets one. The
 poller must have a limit: a commit that cannot compile would otherwise be rebuilt

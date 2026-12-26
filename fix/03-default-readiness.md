@@ -55,6 +55,9 @@ traffic.
   setting change. Say so in the pull request.
 - An app whose configured port was wrong looked healthy before and will now fail
   its deploy. That is correct, but it needs a release note.
+- A worker with a port set but nothing listening on it deployed before and will now
+  fail. The fix is to set its port to 0. The rollout message and the release note
+  must both say so.
 - An app listening only on `127.0.0.1` fails the probe. It could not receive
   traffic before either.
 
@@ -85,3 +88,4 @@ do not fix it here.
 - [ ] A redeploy of a slow-starting app drops no requests during startup
 - [ ] An app listening on the wrong port ends as a failed deployment with a reason
 - [ ] Database apps still deploy
+- [ ] A worker with port 0 still deploys

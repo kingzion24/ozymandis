@@ -22,35 +22,34 @@ starting the next: many of them touch the same functions.
 
 ## Order
 
+The numbers are names, not the order. Work down this list.
+
 Tick a box in the same pull request that finishes the work.
 
-### Part 1: things that are broken
+### Part 1: small, and protects what is running
+
+- [ ] [04 Default CPU and memory](04-default-resources.md)
+- [ ] [07 Off-machine backup of the control plane](07-control-plane-backup.md)
+- [ ] [10 Release workflow](10-release-workflow.md)
+- [ ] [08 Private network egress](08-private-network-egress.md)
+- [ ] [13 Tests against a real cluster](13-real-cluster-ci.md)
+
+### Part 2: deploying
 
 - [ ] [01 The poller never runs](01-poller-never-runs.md)
 - [ ] [02 A failed build is never retried](02-failed-build-never-retried.md)
-
-### Part 2: safer deploys
-
 - [ ] [03 Default readiness check](03-default-readiness.md)
-- [ ] [04 Default CPU and memory](04-default-resources.md)
 - [ ] [05 Rollback](05-rollback.md)
 - [ ] [06 Alerts](06-alerts.md)
-- [ ] [07 Off-machine backup of the control plane](07-control-plane-backup.md)
 
-### Part 3: hardening
+### Part 3: upkeep
 
-- [ ] [08 Private network egress](08-private-network-egress.md)
 - [ ] [09 Kubernetes secrets encryption](09-secrets-encryption.md)
-- [ ] [10 Release workflow](10-release-workflow.md)
-
-### Part 4: upkeep
-
 - [ ] [11 Retention and cleanup](11-retention.md)
 - [ ] [12 Build cache](12-build-cache.md)
-- [ ] [13 Tests against a real cluster](13-real-cluster-ci.md)
 - [ ] [14 Documentation drift](14-docs-drift.md)
 
-### Part 5: multi-cluster
+### Part 4: multi-cluster
 
 Read [20 Overview and decisions](20-multi-cluster-overview.md) before any of
 these. They must be done in order.
