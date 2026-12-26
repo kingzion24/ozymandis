@@ -697,6 +697,71 @@ sudo systemctl start ozymandis
 This covers the control plane only. Your apps' volumes and databases have their own
 backups, which you set up in the dashboard.
 
+### Encrypting secrets on an existing cluster
+
+An app's secrets are sealed in Ozymandis's database and then written to the cluster,
+where the app reads them. K3s installed by a current `install.sh` encrypts them in its
+own database. On a cluster installed before that they are stored as they are:
+
+```sh
+sudo k3s secrets-encrypt status
+```
+
+**What it protects:** the cluster's database by itself, such as an etcd snapshot or a
+copy of `state.db`. **What it does not:** a copy of the whole disk. K3s keeps the key
+in the same data directory, and the container runtime keeps the environment of running
+containers there. For that, encrypt the disk.
+
+> [!WARNING]
+> K3s says that not following the procedure can leave a cluster permanently
+> corrupted. Do it at a quiet time, with the copy from step 2. Apps keep running while
+> K3s restarts, and can be out of reach for a moment.
+
+These are the steps for one server. For more than one, or if anything here disagrees
+with it, follow
+[the K3s page](https://docs.k3s.io/cli/secrets-encrypt#enable-secrets-encryption-on-an-existing-cluster).
+
+1. Check the version with `k3s --version`. It has to be at least `v1.33.10+k3s1`,
+   `v1.34.6+k3s1` or `v1.35.3+k3s1`, or any later minor version. If it is older,
+   upgrade K3s first.
+2. Copy the data directory with K3s stopped:
+
+   ```sh
+   sudo systemctl stop k3s
+   sudo tar -C /var/lib/rancher/k3s -czpf /root/k3s-server.tgz server
+   sudo systemctl start k3s
+   ```
+
+   To go back to it, stop K3s, move `/var/lib/rancher/k3s/server` aside, unpack the
+   copy in its place, remove the line that step 3 adds, and start K3s. The copy holds
+   every secret in readable form, so delete it when you are done.
+3. Turn it on and restart:
+
+   ```sh
+   sudo k3s secrets-encrypt enable
+   echo 'secrets-encryption: true' | sudo tee -a /etc/rancher/k3s/config.yaml
+   sudo systemctl restart k3s
+   sudo k3s secrets-encrypt status      # Disabled, at the stage "start"
+   ```
+
+   For a short while after a restart these commands only say that there was an error.
+   Wait until `status` answers before going on, here and in the next step.
+4. Encrypt what is there and restart again:
+
+   ```sh
+   sudo k3s secrets-encrypt rotate-keys
+   sudo k3s secrets-encrypt status      # Enabled, at "reencrypt_finished"
+   sudo systemctl restart k3s
+   sudo k3s secrets-encrypt status      # still Enabled
+   ```
+
+5. The old text can stay in the database file for a long time after this, and it is in
+   every earlier copy. For a secret that matters, set a new value where it was issued
+   and in the app.
+
+If the data directory is ever lost, so is the cluster's copy of the secrets. Ozymandis
+still has its own, and writes an app's again on the app's next deploy.
+
 ### Moving to a new server
 
 You need your copies of `OZYMANDIS_SECRET_KEY` and `backup.env`.

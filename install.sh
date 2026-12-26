@@ -23,6 +23,7 @@ INSTALL_DIR="/usr/local/bin"
 CONF_DIR="/etc/ozymandis"
 ENV_FILE="${CONF_DIR}/ozymandis.env"
 K3S_KUBECONFIG="/etc/rancher/k3s/k3s.yaml"
+K3S_DATA="/var/lib/rancher/k3s/server"
 KUBECONFIG_DST="${CONF_DIR}/kubeconfig"
 UNIT_DIR="/etc/systemd/system"
 UNIT_FILE="${UNIT_DIR}/ozymandis.service"
@@ -332,6 +333,34 @@ install_local_binary() {
 
 # -------------------------------------------------------------------- k3s ---
 
+# k3s_args prints what K3s is installed with.
+#
+# --secrets-encryption only for a cluster that does not exist yet, or that has it
+# already: without it K3s could no longer read the secrets of that one. On any
+# other it is one step of a key change that K3s warns can corrupt the cluster when
+# the steps are not followed, and that is not a script's to start on somebody's
+# server. K3s being stopped does not make a cluster new, so what is asked is
+# whether it has data.
+#
+# --disable traefik: see install_k3s.
+k3s_args() {
+	if [ -e "$K3S_DATA" ] && [ ! -e "$K3S_DATA/cred/encryption-config.json" ]; then
+		echo "--disable traefik"
+	else
+		echo "--disable traefik --secrets-encryption"
+	fi
+}
+
+# say_if_unencrypted points at the guide when the cluster stores secrets as they
+# are. It never stops an install: the cluster worked before it.
+say_if_unencrypted() {
+	if k3s secrets-encrypt status 2>/dev/null | grep -q "Encryption Status: Disabled"; then
+		warn "this cluster does not encrypt the secrets in its datastore."
+		say  "to turn it on, see \"Encrypting secrets on an existing cluster\" in"
+		say  "https://github.com/${REPO}/blob/manhattan/USER_GUIDE.md"
+	fi
+}
+
 install_k3s() {
 	if [ "$SKIP_K3S" = "yes" ]; then
 		step "Skipping K3s (--skip-k3s)"
@@ -350,6 +379,7 @@ install_k3s() {
 			say  "ports 80 and 443. Remove it first:"
 			say  "  k3s kubectl -n kube-system delete helmchart traefik"
 		fi
+		say_if_unencrypted
 	else
 		step "Installing K3s"
 		# --disable traefik: this installer does not own the edge.
@@ -366,7 +396,7 @@ install_k3s() {
 		# things competing for one edge. One place configures the edge, and it is
 		# not this script.
 		curl -sfL https://get.k3s.io \
-			| INSTALL_K3S_SKIP_SELINUX_RPM=true INSTALL_K3S_EXEC="--disable traefik" sh - \
+			| INSTALL_K3S_SKIP_SELINUX_RPM=true INSTALL_K3S_EXEC="$(k3s_args)" sh - \
 			|| die "K3s install failed"
 	fi
 

@@ -9,8 +9,13 @@
 ## Goal
 
 Secrets are sealed in Postgres and then written to the cluster as Kubernetes
-Secrets. Encrypt them in the cluster's datastore too, so that a copy of the server's
-disk or of the K3s data directory does not expose them.
+Secrets. Encrypt them in the cluster's datastore too, so that a copy of that database
+does not expose them.
+
+This does not cover a copy of the whole disk, or of the K3s data directory, which an
+earlier version of this file promised. K3s keeps the key in that directory
+(`server/cred/encryption-config.json`), and containerd keeps the environment of
+running containers there as text. Only an encrypted disk covers that.
 
 ## Confirm first
 

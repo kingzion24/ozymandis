@@ -45,6 +45,10 @@ jobs:
           TARGET: ${{ github.event_name == 'pull_request' && 'e2e' || 'e2e-full' }}
         run: make "$TARGET" K3D="$RUNNER_TEMP/k3d"
 
+      - name: Search the datastore for a secret
+        if: github.event_name != 'pull_request'
+        run: make e2e-encryption
+
       - name: Keep the logs of a failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -44,7 +44,7 @@ Tick a box in the same pull request that finishes the work.
 
 ### Part 3: upkeep
 
-- [ ] [09 Kubernetes secrets encryption](09-secrets-encryption.md)
+- [x] [09 Kubernetes secrets encryption](09-secrets-encryption.md)
 - [ ] [11 Retention and cleanup](11-retention.md)
 - [ ] [12 Build cache](12-build-cache.md)
 - [ ] [14 Documentation drift](14-docs-drift.md)

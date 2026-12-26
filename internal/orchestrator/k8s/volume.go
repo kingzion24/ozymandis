@@ -142,7 +142,7 @@ func secretName(appName string) string { return appName + "-env" }
 // in the pod template is a password in all of those.
 //
 // A Secret is not encryption — it is base64 in etcd unless the cluster
-// encrypts at rest. What it buys is that the value stops travelling with the
+// encrypts at rest, which install.sh asks of a new K3s. What it buys is that the value stops travelling with the
 // object everybody looks at.
 func (o *Orchestrator) applySecret(ctx context.Context, spec orchestrator.AppSpec) error {
 	if len(spec.Secrets) == 0 {

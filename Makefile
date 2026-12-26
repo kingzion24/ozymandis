@@ -141,6 +141,10 @@ e2e: ## Test a real install: image apps only, a few minutes
 e2e-full: ## The same, plus builds, private repositories and backups
 	FULL=1 build/e2e/smoke.sh
 
+.PHONY: e2e-encryption
+e2e-encryption: ## Search a K3s datastore for a secret, with install.sh's flags and without
+	build/e2e/encryption.sh
+
 .PHONY: vet
 vet: ## Run go vet
 	$(GO) vet ./...
