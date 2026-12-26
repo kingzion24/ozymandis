@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up the Ozymandis control plane's database every night
+
+[Timer]
+# An odd minute and a random delay, so installs do not all reach the same
+# storage at once.
+OnCalendar=*-*-* 02:37:00
+RandomizedDelaySec=20m
+# A server that was off at that time catches up when it starts.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

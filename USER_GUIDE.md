@@ -97,6 +97,9 @@ rather than as the wrong file having been handed over.
 | `/usr/local/bin/oz` | The CLI |
 | `/etc/ozymandis/ozymandis.env` | Configuration, including generated secrets |
 | `/etc/systemd/system/ozymandis.service` | The unit |
+| `/usr/local/bin/ozymandis-backup` | Backs up the control plane's database |
+| `/etc/ozymandis/backup.env` | Its settings, written by you. No file, no backups |
+| `/etc/systemd/system/ozymandis-backup.timer` | Runs it every night, once enabled |
 
 The service runs as the `ozymandis` user. Its Postgres role is `ozymandis` and
 its database is `ozymandis_command_center`.
@@ -566,6 +569,78 @@ the dashboard, the API, and anything that needs them — deploys, log streaming,
 The env file and the database are a pair. The database holds secrets sealed with
 the key in the env file; either one alone will not restore.
 
+### Backing up the control plane
+
+The dumps the upgrader takes are on the server's own disk. If the server is lost,
+so are they. `ozymandis-backup` stores the database somewhere else every night,
+encrypted, using [restic](https://restic.net). It is off until you set it up.
+
+1. Create a bucket, and a storage key that can reach only that bucket.
+2. Write `/etc/ozymandis/backup.env`. Values are taken literally, so do not quote
+   them:
+
+   ```
+   RESTIC_REPOSITORY=s3:https://<endpoint>/<bucket>/control-plane
+   RESTIC_PASSWORD=<a long random password>
+   AWS_ACCESS_KEY_ID=...
+   AWS_SECRET_ACCESS_KEY=...
+   # Optional: fetched after each success, for a service that notices silence.
+   HEALTHCHECK_URL=
+   ```
+
+3. Turn it on, starting with one run you can watch:
+
+   ```sh
+   sudo chmod 0600 /etc/ozymandis/backup.env
+   sudo ozymandis-backup run
+   sudo systemctl enable --now ozymandis-backup.timer
+   ```
+
+4. Put `RESTIC_PASSWORD` and `OZYMANDIS_SECRET_KEY` in a password manager. Neither
+   is in the backup, and without both of them it is of no use.
+
+It keeps the last 3 backups, and 7 daily, 4 weekly and 6 monthly ones. `ozymandis-backup list` shows
+them, `ozymandis-backup check` verifies the storage, and
+`journalctl -u ozymandis-backup` shows each night's run. Once this is set up, an
+upgrade also stores a backup here before it starts.
+
+To look at an old state without touching the live one, restore it under a new name:
+
+```sh
+sudo ozymandis-backup restore latest --target-db ozymandis_look
+```
+
+To go back to it, stop the service and replace the live database. The database you
+replace is renamed and kept, not deleted:
+
+```sh
+sudo systemctl stop ozymandis
+sudo ozymandis-backup restore latest --target-db ozymandis_command_center --replace
+sudo systemctl start ozymandis
+```
+
+This covers the control plane only. Your apps' volumes and databases have their own
+backups, which you set up in the dashboard.
+
+### Moving to a new server
+
+You need your copies of `OZYMANDIS_SECRET_KEY` and `backup.env`.
+
+1. Install Ozymandis on the new server as usual. Pass `--version` with the version
+   the old one ran, so the database and the binary match.
+2. Put `backup.env` in `/etc/ozymandis/` and run
+   `sudo chmod 0600 /etc/ozymandis/backup.env`.
+3. In `/etc/ozymandis/ozymandis.env`, replace `OZYMANDIS_SECRET_KEY` with the
+   original key. Put back your other settings too, such as `OZYMANDIS_APP_DOMAIN`.
+   Leave `OZYMANDIS_DATABASE_URL` as the installer wrote it.
+4. Restore, as above: stop the service, `restore latest --replace`, start it.
+5. Install your ingress controller and point DNS at the new server.
+6. Redeploy each app. The new cluster is empty until you do.
+7. Restore each app's volumes and databases from their own backups.
+8. Enable the timer.
+
+Try this once on a spare machine before you need it.
+
 ---
 
 ## When something is wrong
@@ -606,7 +681,9 @@ Being straight about the edges, so you do not discover them at a bad moment:
   no API for domain verification.
 - **No deploy from a tag or a specific SHA** — deploys take a branch's head.
 - **No metrics or alerting.** `oz logs` and `oz status` are what you have.
-- **Backups are not automated for you.** See [what to back up](#what-to-back-up).
+- **Backups are off until you give them storage.** See
+  [backing up the control plane](#backing-up-the-control-plane). Without it, only
+  the dumps taken before an upgrade exist, on the same disk.
 - **One node** unless you add more yourself.
 
 Every workload is an ordinary Kubernetes Deployment, so `kubectl` keeps working
