@@ -487,12 +487,13 @@ Jobs this code creates, from images named as constants, and no tenant workload i
 ever scheduled into it.* A build executes whatever a repository's Dockerfile says
 to execute, so the account it runs under is the blast radius.
 
-Three **init containers**, sharing one workspace volume, run in order:
+**Init containers**, sharing one workspace volume, run in order:
 
 | Step | Image (pinned) | Does |
 |---|---|---|
 | `clone` | `alpine/git:2.47.2` | checkout; prints `ozymandis-commit:` and `ozymandis-uid:` markers |
 | `dockerfile` | `moby/buildkit:v0.19.0-rootless` | builds a Dockerfile if there is one; touches a marker file on success |
+| `run-image` | `quay.io/skopeo/stable:v1.16.1` | fetches the image a buildpack build is based on, which the next step can only read from disk |
 | `buildpack` | `paketobuildpacks/builder-jammy-base` | reads the marker; does nothing if the Dockerfile step already pushed |
 
 Init containers rather than ordinary ones because **Kubernetes has no conditional

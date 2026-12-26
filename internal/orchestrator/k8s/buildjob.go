@@ -19,6 +19,7 @@ const (
 	fenceContainer      = "fence"
 	cloneContainer      = "clone"
 	dockerfileContainer = "dockerfile"
+	runImageContainer   = "run-image"
 	buildpackContainer  = "buildpack"
 	pushContainer       = "push"
 )
@@ -31,8 +32,16 @@ const (
 const (
 	// dockerfileArtifact is the OCI archive BuildKit writes.
 	dockerfileArtifact = "/workspace/image.oci"
-	// buildpackLayoutDir is the OCI layout the buildpack lifecycle writes.
+	// buildpackLayoutDir is where the buildpack lifecycle keeps images, each as
+	// an OCI layout in a directory named after its reference.
 	buildpackLayoutDir = "/workspace/layout"
+	// runImageDir is runImage, by that rule.
+	runImageDir = buildpackLayoutDir + "/index.docker.io/paketobuildpacks/run-jammy-base/0.1.323"
+	// builtImage is what the lifecycle is told to call its result, and
+	// builtImageDir is where that puts it. Not the image's real name: a
+	// registry with a port has a colon in it, where skopeo ends the path.
+	builtImage    = "ozymandis.invalid/built:latest"
+	builtImageDir = buildpackLayoutDir + "/ozymandis.invalid/built/latest"
 )
 
 // commitMarker prefixes the one line of the clone's output that is data rather
@@ -85,12 +94,12 @@ func insecureHost(req orchestrator.BuildRequest) string {
 
 // buildJob describes one build.
 //
-// Four steps, each its own image — clone, BuildKit, buildpacks, push — so none
-// has to be a custom image this project builds and publishes, which would make
+// Every step uses somebody else's image — clone, BuildKit, buildpacks, push — so
+// none has to be a custom one this project builds and publishes, which would make
 // running Ozymandis depend on Ozymandis having somewhere to push.
 //
-// The first three run a repository's own code (its Dockerfile, its buildpack
-// detect and build) and hold NO registry credential: they write the finished
+// The steps that run a repository's own code (its Dockerfile, its buildpack
+// detect and build) hold NO registry credential: they write the finished
 // image to the shared volume and stop. Only the last step, which runs no
 // repository code, has the push credential, and all it does is ship the
 // artifact. This is the deploy-key rule applied to the registry credential too
@@ -181,6 +190,7 @@ func buildJob(
 						bounded(fenceStep()),
 						bounded(cloneStep(req, sshSecret)),
 						bounded(dockerfileStep(req)),
+						bounded(runImageStep()),
 						bounded(buildpackStep(req)),
 					},
 					Containers: []corev1.Container{bounded(pushStep(req))},
@@ -499,6 +509,32 @@ func int64Ptr(i int64) *int64 { return &i }
 // context uses, so the two cannot drift apart.
 func itoa(i int64) string { return strconv.FormatInt(i, 10) }
 
+// runImageStep fetches the image a buildpack build is based on.
+//
+// The lifecycle fetches it itself when it exports to a registry. Exporting to
+// disk it expects to find it on disk already, and fails after the whole build
+// when it does not. This step holds no credential: the image is public.
+func runImageStep() corev1.Container {
+	return corev1.Container{
+		Name:    runImageContainer,
+		Image:   pushImage,
+		Command: []string{"/bin/sh", "-euc"},
+		Args: []string{`
+if [ -f ` + dockerfileMarker + ` ]; then
+  exit 0
+fi
+# The buildpack step is another user of the same group, and writes beside this.
+umask 002
+mkdir -p ` + runImageDir + `
+skopeo copy --quiet docker://` + runImage + ` oci:` + runImageDir + `
+`},
+		SecurityContext: hardenedAs(buildUID, cnbGID),
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: buildVolume, MountPath: "/workspace"},
+		},
+	}
+}
+
 // buildpackStep builds a repository that has no Dockerfile.
 //
 // The lifecycle runs inside the builder image rather than on its own, because
@@ -526,6 +562,10 @@ func buildpackStep(req orchestrator.BuildRequest) corev1.Container {
 			// than left to default, because the builder image and the
 			// lifecycle inside it move independently of this code.
 			{Name: "CNB_PLATFORM_API", Value: "0.13"},
+			// Exporting to disk is a feature the lifecycle calls experimental and
+			// refuses by default. Quiet, because a warning about it in a build log
+			// is addressed to somebody who cannot do anything about it.
+			{Name: "CNB_EXPERIMENTAL_MODE", Value: "quiet"},
 		},
 		Command: []string{"/bin/sh", "-euc"},
 		Args: []string{`
@@ -561,16 +601,20 @@ printf '%s' '*'              > /workspace/platform/env/GIT_CONFIG_VALUE_0
 
 # -layout exports to a local OCI layout under -layout-dir instead of pushing to
 # a registry, so this step needs no credential. The image reference becomes a
-# layout path; the push step reads it back out of $LAYOUT_DIR.
+# path in there, which is where the push step reads it from.
 /cnb/lifecycle/creator \
   -app="/workspace/src/$SUBDIR" \
   -layers=/workspace/layers \
   -cache-dir=/workspace/cache \
   -platform=/workspace/platform \
   -layout -layout-dir="$LAYOUT_DIR" \
+  -run-image=` + runImage + ` \
   -uid=` + itoa(cnbUID) + ` -gid=` + itoa(cnbGID) + ` \
   -log-level=info \
-  "$IMAGE"
+  ` + builtImage + `
+# The lifecycle writes some layers readable by their owner alone, and the step
+# that pushes them is another user.
+chmod -R g+rX ` + builtImageDir + `
 echo "Built $IMAGE"
 `},
 		SecurityContext: hardenedAs(cnbUID, cnbGID),
@@ -606,7 +650,7 @@ func pushStep(req orchestrator.BuildRequest) corev1.Container {
 		Env: []corev1.EnvVar{
 			{Name: "IMAGE", Value: req.Image},
 			{Name: "ARTIFACT", Value: dockerfileArtifact},
-			{Name: "LAYOUT_DIR", Value: buildpackLayoutDir},
+			{Name: "BUILT_DIR", Value: builtImageDir},
 			{Name: "MARKER", Value: dockerfileMarker},
 			// skopeo reads its credential from this file.
 			{Name: "REGISTRY_AUTH_FILE", Value: "/registry/config.json"},
@@ -618,9 +662,7 @@ if [ -f "$MARKER" ]; then
   SRC="oci-archive:$ARTIFACT"
 else
   echo "Pushing $IMAGE from the buildpack build"
-  # The lifecycle wrote an OCI layout under $LAYOUT_DIR; skopeo reads the whole
-  # layout and pushes the single image it holds.
-  SRC="oci:$LAYOUT_DIR"
+  SRC="oci:$BUILT_DIR"
 fi
 skopeo copy` + tlsFlag + ` "$SRC" "docker://$IMAGE"
 echo "Pushed $IMAGE"

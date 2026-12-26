@@ -59,6 +59,11 @@ const (
 	// repositories that need it.
 	packImage = "paketobuildpacks/builder-jammy-base:0.4.684"
 
+	// runImage is what a buildpack build's result is based on. The builder names
+	// one itself, by :latest; pinned for the reason everything here is. In full,
+	// because the lifecycle finds it on disk by this name — see runImageStep.
+	runImage = "index.docker.io/paketobuildpacks/run-jammy-base:0.1.323"
+
 	// pushImage ships the finished image to the registry. It is the one build
 	// image that runs with the push credential, and it runs no repository code
 	// — it only copies an artifact the earlier steps produced — so it is the
@@ -458,7 +463,7 @@ func (o *Orchestrator) streamBuildLog(
 ) orchestrator.BuildResult {
 	var result orchestrator.BuildResult
 
-	for _, c := range []string{fenceContainer, cloneContainer, dockerfileContainer, buildpackContainer, pushContainer} {
+	for _, c := range []string{fenceContainer, cloneContainer, dockerfileContainer, runImageContainer, buildpackContainer, pushContainer} {
 		stream, err := o.openContainerLog(ctx, pod, c)
 		if err != nil {
 			// Genuinely nothing to read: the pod finished without reaching
