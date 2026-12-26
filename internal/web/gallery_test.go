@@ -14,6 +14,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/google/uuid"
 
+	"github.com/kingzion24/ozymandis/internal/alert"
 	"github.com/kingzion24/ozymandis/internal/app"
 	"github.com/kingzion24/ozymandis/internal/backup"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
@@ -330,6 +331,23 @@ func galleryPages() []galleryPage {
 						Log: "Initialising the repository at s3:https://x/ozymandis-backups/db\n" +
 							"pg_dump: error: connection to server at \"db\" (10.43.0.9), " +
 							"port 5432 failed: FATAL:  password authentication failed\n",
+					})),
+			),
+		},
+		{
+			file: "states-alerts.html", path: "/settings/alerts",
+			crumbs: []Crumb{{Label: "Settings", Href: "/settings"}, {Label: "Alerts"}},
+			page: stack(
+				section("Nobody is told", "the first time somebody opens it, with no mail relay",
+					AlertsPage(AlertsData{NoMail: true})),
+				section("Two destinations", "one of them not delivering, after a test",
+					AlertsPage(AlertsData{
+						Error: "it answered 404 Not Found",
+						Destinations: []alert.Destination{
+							{Kind: alert.Webhook, Name: "#deploys", Host: "hooks.slack.com",
+								Deploys: true, Backups: true, LastError: "it answered 404 Not Found"},
+							{Kind: alert.Email, Name: "On call", Host: "oncall@example.com", Backups: true},
+						},
 					})),
 			),
 		},

@@ -45,6 +45,7 @@ type Querier interface {
 	CountOwnersOfTeam(ctx context.Context, ownerID string) (int64, error)
 	CountSuperusers(ctx context.Context) (int64, error)
 	CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error)
+	CreateAlertDestination(ctx context.Context, arg CreateAlertDestinationParams) (AlertDestination, error)
 	CreateApp(ctx context.Context, arg CreateAppParams) (App, error)
 	CreateAppLink(ctx context.Context, arg CreateAppLinkParams) error
 	// Builds. Owner-scoped in the row rather than through the deployment, because
@@ -85,6 +86,7 @@ type Querier interface {
 	// Deleted by id, scoped by user and team so that holding an id from somewhere
 	// else is not enough to revoke somebody's credential.
 	DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) error
+	DeleteAlertDestination(ctx context.Context, arg DeleteAlertDestinationParams) (int64, error)
 	DeleteApp(ctx context.Context, arg DeleteAppParams) error
 	// Removes the destination.
 	//
@@ -200,6 +202,7 @@ type Querier interface {
 	// be treated as valid by a caller that forgets to check. NULL means no expiry,
 	// which is the common case for a credential living in CI.
 	GetAPITokenByHash(ctx context.Context, tokenHash []byte) (GetAPITokenByHashRow, error)
+	GetAlertDestination(ctx context.Context, arg GetAlertDestinationParams) (AlertDestination, error)
 	GetApp(ctx context.Context, arg GetAppParams) (App, error)
 	GetAppByID(ctx context.Context, arg GetAppByIDParams) (App, error)
 	GetBackupDestination(ctx context.Context, ownerID string) (BackupDestination, error)
@@ -266,6 +269,8 @@ type Querier interface {
 	// credential of one person acting as one team, and listing another person's is
 	// neither useful nor theirs to see.
 	ListAPITokens(ctx context.Context, arg ListAPITokensParams) ([]ApiToken, error)
+	ListAlertDestinations(ctx context.Context, ownerID string) ([]AlertDestination, error)
+	ListAlertDestinationsForEvent(ctx context.Context, arg ListAlertDestinationsForEventParams) ([]AlertDestination, error)
 	ListAppLinks(ctx context.Context, ownerID string) ([]ListAppLinksRow, error)
 	ListApps(ctx context.Context, ownerID string) ([]App, error)
 	ListAppsInProject(ctx context.Context, arg ListAppsInProjectParams) ([]App, error)
@@ -362,6 +367,12 @@ type Querier interface {
 	// different image live. One marked failed was applied and never came up, so it is
 	// not a version anybody wants back.
 	PreviousDeployment(ctx context.Context, arg PreviousDeploymentParams) (Deployment, error)
+	// Records that something is failing, and returns a row when it should be said:
+	// it was not failing in this way before, or a day has passed since it was last
+	// said. One statement, so that two replicas noticing together say it once.
+	RecordAlertFailing(ctx context.Context, arg RecordAlertFailingParams) (AlertState, error)
+	// Records that it works again, and returns a row when that is news.
+	RecordAlertRecovered(ctx context.Context, arg RecordAlertRecoveredParams) (AlertState, error)
 	// A webhook saw this commit on the app's branch, whether or not it deployed it.
 	RecordSeenSHA(ctx context.Context, arg RecordSeenSHAParams) error
 	// Lets the next try through at once, when one was claimed and never started.
@@ -380,6 +391,7 @@ type Querier interface {
 	// 00002. A caller that had only the hostname would have to re-derive it from
 	// the current app domain, which is the derivation that column exists to avoid.
 	RoutableHostsForApp(ctx context.Context, appID uuid.UUID) ([]RoutableHostsForAppRow, error)
+	SetAlertDestinationError(ctx context.Context, arg SetAlertDestinationErrorParams) error
 	// Switching on forgets the last head seen and the last commit tried. They may be
 	// weeks old, and the next poll would deploy whatever has been pushed since, or
 	// retry something nobody is waiting for.

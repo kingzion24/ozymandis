@@ -65,7 +65,7 @@ order, and the order is not incidental:
 7. **Assemble the app service** with whatever optional capabilities this
    install actually has (below).
 8. **Ensure the owner row** exists.
-9. **Mount** the router (§2), start two background loops (§4.5), serve.
+9. **Mount** the router (§2), start the background loops (§4.5), serve.
 
 ### Capability gating
 
@@ -415,6 +415,20 @@ it for touching nothing in the app's directory. An empty `polled_sha` means "tak
 note and deploy nothing", which is what keeps an upgrade, or switching deploy-on-push
 back on, from deploying anything by itself. Every replica polls, and the update that
 records a new head succeeds for only one of them.
+
+A third thing hangs off the reconciler, every quarter of an hour: **`CheckBackups`**
+asks the cluster how each scheduled backup has gone. A backup that never started has
+nobody to report it, so somebody has to go and look. A cluster that does not answer
+is again no evidence, and says nothing.
+
+**Alerts** (`internal/alert`) are raised by whatever noticed: the end of a deploy, the
+rollout watch, the reconciler. `Raise` puts the event on a bounded queue and returns.
+It has no error to return, because a deploy must neither wait for a mail server nor
+fail over one. One goroutine then decides whether an event is news, with a single
+statement against `alert_state`, so a restart or a second replica does not say it
+again; a few others deliver. A webhook's address is typed by a person and fetched from
+inside the network, so the address is checked **when connecting**, after the name is
+resolved: a check at save time alone is one a DNS record can walk around.
 
 ### 4.6 Deploy on push
 
@@ -805,6 +819,7 @@ design:
 | Named ACME resolver does not exist | **undetectable here** — verify the served issuer | see §6 |
 | Host wants a certificate, no resolver | refused at validation | the downgrade would be invisible |
 | Unauthenticated request | uniform rejection, no reason given | which credential was missing is information about what would have worked |
+| An alert cannot be delivered | three tries, then the error on its settings page | the deploy it is about is already over, and must not have waited |
 | A deploy is waited on | `rollout_complete`, never `ready >= desired` | during a rolling update the OLD replica satisfies ready on its own, so waiting on it reports success while the previous image is still answering |
 | A secret is changed | the pods that read it roll | `envFrom` names a Secret rather than carrying it, so nothing else would change the pod template — and a credential live in the store but absent from the process reports no error at all |
 | A dependency an app needs is down | readiness fails, pod leaves the Service, no restart | liveness would restart a process that is fine; the outage is elsewhere |

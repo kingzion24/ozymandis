@@ -18,6 +18,7 @@ type Surfaces struct {
 	DNS      bool
 	Registry bool
 	Backups  bool
+	Alerts   bool
 }
 
 // surfacesKey addresses them on the request. An unexported struct type, so
@@ -40,6 +41,7 @@ func (s *Server) withSurfaces(next http.Handler) http.Handler {
 		DNS:      s.joiner != nil,
 		Registry: s.registries != nil,
 		Backups:  s.backups != nil,
+		Alerts:   s.alerts != nil,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r.WithContext(

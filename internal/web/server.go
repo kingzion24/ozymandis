@@ -260,6 +260,10 @@ type Options struct {
 	// database wants.
 	DatabasePing func(context.Context) error
 
+	// Alerts tells a team that a deploy or a backup failed. Nil leaves its page
+	// off, which is right without a secret key: the addresses are credentials.
+	Alerts Alerts
+
 	// Mailer delivers sign-in links. Defaults to the logging transport, which
 	// is the break-glass path when mail breaks after accounts are switched on.
 	Mailer notify.Mailer
@@ -332,6 +336,9 @@ type Server struct {
 
 	// backups schedules and restores. Nil leaves the backup surface off.
 	backups Backups
+
+	// alerts is where failures are reported to. Nil leaves the page off.
+	alerts Alerts
 
 	accounts      Accounts
 	dbPing        func(context.Context) error
@@ -406,6 +413,7 @@ func New(opts Options) (*Server, error) {
 		pushes:        opts.Pushes,
 		logs:          opts.Logs,
 		backups:       opts.Backups,
+		alerts:        opts.Alerts,
 		accounts:      opts.Accounts,
 		dbPing:        opts.DatabasePing,
 		mailer:        opts.Mailer,
@@ -652,6 +660,14 @@ func (s *Server) Handler() http.Handler {
 				r.Post("/apps/{name}/backups/run", s.backupNow)
 				r.Post("/apps/{name}/backups/snapshots", s.backupSnapshots)
 				r.Post("/apps/{name}/backups/restore", s.backupRestore)
+			}
+
+			// One team's own destinations, so its admins manage them.
+			if s.alerts != nil {
+				r.Get("/settings/alerts", s.alertsPage)
+				r.Post("/settings/alerts", s.alertAdd)
+				r.Post("/settings/alerts/{id}/test", s.alertTest)
+				r.Post("/settings/alerts/{id}/delete", s.alertDelete)
 			}
 
 			r.Post("/apps/{name}/storage", s.storageAttach)

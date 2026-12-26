@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/kingzion24/ozymandis/internal/alert"
 	"github.com/kingzion24/ozymandis/internal/domain"
 	"github.com/kingzion24/ozymandis/internal/egress"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
@@ -271,6 +272,10 @@ type Options struct {
 	// fenced.
 	Egress   egress.Checker
 	Isolated bool
+
+	// Alerter is told when a deploy or a backup fails, and when it works again.
+	// Nil means nobody is.
+	Alerter Alerter
 }
 
 // Service manages app lifecycle.
@@ -1128,7 +1133,9 @@ func (s *Service) stillCurrent(ctx context.Context, ownerID string, id uuid.UUID
 func (s *Service) finishDeployment(
 	ctx context.Context, ownerID string, id uuid.UUID, a App, cause error,
 ) {
-	s.endDeployment(ctx, ownerID, id, cause)
+	if s.endDeployment(ctx, ownerID, id, cause) && cause != nil {
+		s.alertDeploy(alert.DeployFailed, ownerID, a.ID, a.Name, cause.Error())
+	}
 	if cause == nil && id != uuid.Nil {
 		go s.confirmRollout(ownerID, id, a)
 	}
@@ -1161,6 +1168,11 @@ func (s *Service) confirmRollout(ownerID string, id uuid.UUID, a App) {
 		// failing to answer once says nothing about that.
 		if st, err := s.orch.AppStatus(ctx, a.Ref()); err == nil {
 			if st.RolloutComplete {
+				// Here and not when the apply succeeded, which says only that
+				// the cluster accepted the new version.
+				if s.stillCurrentActive(ownerID, id) {
+					s.alertDeploy(alert.DeployRecovered, ownerID, a.ID, a.Name, "")
+				}
 				return
 			}
 			last = st
@@ -1216,6 +1228,11 @@ func (s *Service) failRollout(
 		s.log.Warn("deploy applied but never rolled out",
 			slog.String("owner", ownerID), slog.String("app", a.Name),
 			slog.String("detail", message))
+		// Without a single answer from the cluster there is nothing to tell
+		// anybody about the app.
+		if last.Phase != "" {
+			s.alertDeploy(alert.DeployFailed, ownerID, a.ID, a.Name, message)
+		}
 	}
 }
 
@@ -1224,11 +1241,14 @@ func (s *Service) failRollout(
 // Without this every row stays "running" for ever, and a history of finished
 // deployments reads as a list of things still in progress — which is what this
 // shipped as, because FinishDeployment existed and nothing called it.
+//
+// It reports whether the record was this deployment's to write, which it is not
+// once a newer one has taken over.
 func (s *Service) endDeployment(
 	ctx context.Context, ownerID string, id uuid.UUID, cause error,
-) {
+) bool {
 	if id == uuid.Nil {
-		return
+		return false
 	}
 	status, message := DeployActive, ""
 	if cause != nil {
@@ -1248,10 +1268,12 @@ func (s *Service) endDeployment(
 		// Matched nothing, because the row was retired while this deploy was
 		// working and the query declines to un-retire it. There is nothing to
 		// record: the newer deployment is the one anybody is looking at.
+		return false
 	case err != nil:
 		s.log.Warn("could not finish deployment record",
 			slog.String("error", err.Error()))
 	}
+	return true
 }
 
 // Scale changes the replica count and reapplies.

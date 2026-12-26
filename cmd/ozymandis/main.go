@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kingzion24/ozymandis/internal/account"
+	"github.com/kingzion24/ozymandis/internal/alert"
 	"github.com/kingzion24/ozymandis/internal/api"
 	"github.com/kingzion24/ozymandis/internal/app"
 	"github.com/kingzion24/ozymandis/internal/cluster"
@@ -82,16 +83,16 @@ func run() error {
 	// provider resolves against — one that signed a cookie the other did not
 	// know about would be a sign-in that never takes.
 	var accounts *account.Service
-	var mailer notify.Mailer
+
+	// Built before serving starts so that a relay which could never work stops
+	// startup, rather than surfacing with the first message that is not sent.
+	// Whether or not there are accounts: alerts use it too.
+	mailer, err := newMailer(cfg, log)
+	if err != nil {
+		return err
+	}
 	if cfg.AccountsEnabled() {
 		accounts = account.NewService(pool, log)
-
-		// Built before serving starts so that a relay which could never work
-		// stops startup, rather than surfacing at the first sign-in attempt
-		// where it reads to an operator as sign-in being broken.
-		if mailer, err = newMailer(cfg, log); err != nil {
-			return err
-		}
 
 		// The one account that exists before anybody creates one.
 		//
@@ -136,7 +137,17 @@ func run() error {
 		}
 	}
 
+	// Off without a key: where an alert goes is a credential, and it could not be
+	// sealed. An interface holding a nil pointer is not nil, hence the two steps.
+	var alerts *alert.Service
+	var alerter app.Alerter
+	if keeper.Configured() {
+		alerts = alert.New(pool, keeper, mailer, cfg.BaseURL, log)
+		alerter = alerts
+	}
+
 	apps := app.NewService(pool, orch, log, app.Options{
+		Alerter:         alerter,
 		Builder:         builder,
 		Images:          images,
 		AppDomain:       cfg.AppDomain,
@@ -234,6 +245,11 @@ func run() error {
 		// readable.
 		opts.Pushes = apps
 
+		if alerts != nil {
+			opts.Alerts = alerts
+		}
+		opts.MailTransport = cfg.MailTransport()
+
 		// Backups, and the same reason a fourth time with more at stake: the
 		// destination holds both a storage credential and the password that
 		// encrypts every snapshot. An install that cannot seal those would be
@@ -275,6 +291,10 @@ func run() error {
 	handler, err := mount(srv, ident, apps, accounts, cfg, log)
 	if err != nil {
 		return err
+	}
+
+	if alerts != nil {
+		go alerts.Run(ctx)
 	}
 
 	// Settles builds whose process went away — a restart mid-build, or a

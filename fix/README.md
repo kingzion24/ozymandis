@@ -40,7 +40,7 @@ Tick a box in the same pull request that finishes the work.
 - [x] [02 A failed build is never retried](02-failed-build-never-retried.md)
 - [x] [03 Default readiness check](03-default-readiness.md)
 - [x] [05 Rollback](05-rollback.md)
-- [ ] [06 Alerts](06-alerts.md)
+- [x] [06 Alerts](06-alerts.md)
 
 ### Part 3: upkeep
 

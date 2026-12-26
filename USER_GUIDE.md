@@ -436,6 +436,28 @@ The dashboard has the same thing on an app's **Settings** tab, under
 together. Clearing a field there and saving is how you clear it back to the
 default from the browser.
 
+### Hearing about failures
+
+A deploy that a push started, or a backup at three in the morning, fails with
+nobody watching. **Settings → Alerts** says who is told: a Slack or Discord
+incoming webhook, or an email address. Owners and admins of a team manage its
+destinations, and each hears only about that team's apps.
+
+| You are told when | |
+|---|---|
+| a deploy fails | including one that is accepted and never becomes ready |
+| a backup fails, or is late | late is twice the longest time its schedule leaves between two runs |
+| it works again | once, and only after a failure |
+
+A failure is said once and then once a day while it lasts, however often it is
+retried. A webhook has to be a public `https` address, and it is stored sealed,
+because whoever knows it can post to your channel. Only its host is shown again.
+
+**Send a test** sends one now and shows the real error if it does not go through.
+Email needs a mail relay: set `OZYMANDIS_SMTP_ADDR` or `OZYMANDIS_RESEND_API_KEY`.
+Without one, email alerts are only written to Ozymandis's own log. The page is not
+there on an install without `OZYMANDIS_SECRET_KEY`.
+
 ### Getting into a container
 
 ```sh
@@ -739,7 +761,10 @@ Being straight about the edges, so you do not discover them at a bad moment:
 - **Custom domains need a CNAME target you configure yourself**, and there is
   no API for domain verification.
 - **No deploy from a tag or a specific SHA** — deploys take a branch's head.
-- **No metrics or alerting.** `oz logs` and `oz status` are what you have.
+- **No metrics.** `oz logs` and `oz status` are what you have.
+- **Alerts cover deploys and backups**, and nothing else: not an app that starts
+  crashing later, a full disk, or a server that is down. See
+  [hearing about failures](#hearing-about-failures).
 - **Backups are off until you give them storage.** See
   [backing up the control plane](#backing-up-the-control-plane). Without it, only
   the dumps taken before an upgrade exist, on the same disk.

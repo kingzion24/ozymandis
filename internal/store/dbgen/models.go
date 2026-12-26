@@ -11,6 +11,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AlertDestination struct {
+	ID           uuid.UUID
+	OwnerID      string
+	Kind         string
+	Name         string
+	TargetSealed []byte
+	Events       []string
+	Enabled      bool
+	LastError    string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type AlertState struct {
+	OwnerID    string
+	Key        string
+	Status     string
+	Since      time.Time
+	LastSentAt time.Time
+}
+
 type ApiToken struct {
 	ID         uuid.UUID
 	UserID     uuid.UUID

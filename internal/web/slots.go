@@ -240,6 +240,8 @@ func breadcrumbFor(path string) []Crumb {
 		return []Crumb{{Label: "Infrastructure", Href: "/cluster/nodes"}, {Label: "Registry"}}
 	case hasPrefix(path, "/cluster"):
 		return []Crumb{{Label: "Infrastructure", Href: "/cluster/nodes"}, {Label: "Cluster"}}
+	case hasPrefix(path, "/settings/alerts"):
+		return []Crumb{{Label: "Settings", Href: "/settings"}, {Label: "Alerts"}}
 	case hasPrefix(path, "/settings/backups"):
 		return []Crumb{{Label: "Settings", Href: "/settings"}, {Label: "Backups"}}
 	case hasPrefix(path, "/settings/tokens"):
@@ -355,6 +357,12 @@ func infraNav(ctx context.Context, path string) []NavItem {
 		items = append(items, NavItem{
 			Label: "Backups", Href: "/settings/backups", Icon: "archive",
 			Active: hasPrefix(path, "/settings/backups"),
+		})
+	}
+	if s.Alerts {
+		items = append(items, NavItem{
+			Label: "Alerts", Href: "/settings/alerts", Icon: "bell",
+			Active: hasPrefix(path, "/settings/alerts"),
 		})
 	}
 	return items
