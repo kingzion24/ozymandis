@@ -128,7 +128,9 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
               go build -trimpath -ldflags "-s -w" \
               -o "dist/oz" ./cmd/oz
-            tar -czf "dist/ozymandis_${num}_linux_${arch}.tar.gz" -C dist ozymandis oz
+            tar -czf "dist/ozymandis_${num}_linux_${arch}.tar.gz" \
+              -C dist ozymandis oz \
+              -C ../build/host ozymandis-backup ozymandis-backup.service ozymandis-backup.timer
             rm dist/ozymandis dist/oz
           done
           cd dist && sha256sum ./*.tar.gz | sed 's| \./| |' > checksums.txt
@@ -149,7 +151,7 @@ jobs:
             grep -qE "^[0-9a-f]{64}[[:space:]]+\*?${tarball}\$" dist/checksums.txt \
               || { echo "::error::${tarball} has no usable line in checksums.txt"; exit 1; }
             contents=$(tar -tzf "dist/${tarball}")
-            for want in ozymandis oz; do
+            for want in ozymandis oz ozymandis-backup ozymandis-backup.service ozymandis-backup.timer; do
               printf '%s\n' "$contents" | grep -qx "$want" \
                 || { echo "::error::${tarball} does not contain ${want}"; exit 1; }
             done

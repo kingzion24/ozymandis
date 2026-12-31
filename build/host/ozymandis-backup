@@ -1,0 +1,328 @@
+#!/bin/sh
+#
+# Backs up the control plane's own database to storage off this machine.
+#
+#   ozymandis-backup run                 dump, store, apply retention
+#   ozymandis-backup list                show what is stored
+#   ozymandis-backup restore SNAPSHOT --target-db NAME [--replace]
+#   ozymandis-backup check               verify the repository
+#
+# It runs on the host rather than in the cluster because Postgres is a host
+# service, and because a backup of the control plane must not depend on the
+# control plane. Its settings are a file of their own for the same reason: the
+# backup destinations in the dashboard live in the database this protects, so
+# they cannot be read on the day it is gone.
+#
+# OZYMANDIS_SECRET_KEY is deliberately NOT stored. The dump holds secrets
+# sealed with that key, and keeping the two together would undo the sealing.
+# Keep the key, and RESTIC_PASSWORD, somewhere that is neither this server nor
+# the bucket.
+
+set -eu
+
+ENV_FILE="${OZYMANDIS_ENV_FILE:-/etc/ozymandis/ozymandis.env}"
+BACKUP_ENV="${OZYMANDIS_BACKUP_ENV:-/etc/ozymandis/backup.env}"
+TAG="ozymandis-control-plane"
+DUMP_NAME="ozymandis.dump"
+
+# The same retention DefaultPolicy gives an app's backups, and the newest few
+# whatever their date: a daily keeps only the last of its day, so the backup an
+# upgrade takes would otherwise be gone by the next morning.
+KEEP_LAST=3
+KEEP_DAILY=7
+KEEP_WEEKLY=4
+KEEP_MONTHLY=6
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+need_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+usage() {
+	cat <<-EOF
+		Backs up the Ozymandis control plane's database.
+
+		  ozymandis-backup run [--tag NAME]
+		  ozymandis-backup list
+		  ozymandis-backup restore SNAPSHOT --target-db NAME [--replace]
+		  ozymandis-backup check
+
+		Settings are read from ${BACKUP_ENV}.
+		SNAPSHOT is an id from 'list', or 'latest'.
+	EOF
+}
+
+# load_settings reads backup.env line by line instead of sourcing it: a storage
+# key containing a $ or a backtick is a value, not something for a root shell
+# to expand.
+load_settings() {
+	[ -f "$BACKUP_ENV" ] || die "backups are not set up: ${BACKUP_ENV} does not exist"
+	case "$(stat -c '%a' "$BACKUP_ENV")" in
+		*00) ;;
+		*) die "${BACKUP_ENV} can be read by other users — run: chmod 0600 ${BACKUP_ENV}" ;;
+	esac
+
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in ''|'#'*) continue ;; esac
+		k="${line%%=*}"
+		v="${line#*=}"
+		case "$k" in
+			RESTIC_*|AWS_*|B2_*|AZURE_*|GOOGLE_*|HEALTHCHECK_URL) ;;
+			*) warn "ignoring '${k}' in ${BACKUP_ENV}"; continue ;;
+		esac
+		case "$k" in *[!A-Z0-9_]*) warn "ignoring '${k}' in ${BACKUP_ENV}"; continue ;; esac
+		export "${k}=${v}"
+	done < "$BACKUP_ENV"
+
+	[ -n "${RESTIC_REPOSITORY:-}" ] || die "RESTIC_REPOSITORY is not set in ${BACKUP_ENV}"
+	[ -n "${RESTIC_PASSWORD:-}" ] || die "RESTIC_PASSWORD is not set in ${BACKUP_ENV}"
+	need_cmd restic || die "restic is not installed — run: apt-get install restic"
+}
+
+# load_database splits the password out of the connection URL.
+#
+# An argument is readable by every user on the machine for as long as the
+# command runs, so the URL is passed without its password and the password goes
+# through the environment.
+load_database() {
+	dsn=$(sed -n 's/^OZYMANDIS_DATABASE_URL=//p' "$ENV_FILE" 2>/dev/null | head -n1)
+	[ -n "$dsn" ] || die "no OZYMANDIS_DATABASE_URL in ${ENV_FILE}"
+	case "$dsn" in
+		postgres://*|postgresql://*) ;;
+		*) die "OZYMANDIS_DATABASE_URL must be a postgres:// URL for backups" ;;
+	esac
+	case "$dsn" in
+		*[?\&]password=*) die "put the database password before the @ in OZYMANDIS_DATABASE_URL, not after the ?" ;;
+	esac
+
+	scheme="${dsn%%://*}"
+	rest="${dsn#*://}"
+	authority="${rest%%[/?]*}"
+	tail="${rest#"$authority"}"
+	userinfo=""
+	hostport="$authority"
+	case "$authority" in
+		*@*) userinfo="${authority%@*}"; hostport="${authority##*@}" ;;
+	esac
+	DB_USER="${userinfo%%:*}"
+	case "$userinfo" in
+		*:*) PGPASSWORD=$(printf '%s' "${userinfo#*:}" | percent_decode); export PGPASSWORD ;;
+	esac
+	path="${tail%%\?*}"
+	LIVE_DB=$(printf '%s' "${path#/}" | percent_decode)
+	[ -n "$LIVE_DB" ] || die "OZYMANDIS_DATABASE_URL does not name a database"
+	QUERY=""
+	case "$tail" in *\?*) QUERY="?${tail#*\?}" ;; esac
+	URL_BASE="${scheme}://${DB_USER:+${DB_USER}@}${hostport}"
+	DB_USER=$(printf '%s' "$DB_USER" | percent_decode)
+	DB_HOST="${hostport%:*}"
+}
+
+# db_url is the connection URL, without a password, for a database by name.
+db_url() { printf '%s/%s%s' "$URL_BASE" "$1" "$QUERY"; }
+
+percent_decode() {
+	awk 'BEGIN { hex = "0123456789abcdef" }
+	{
+		out = ""
+		while (match($0, /%[0-9A-Fa-f][0-9A-Fa-f]/)) {
+			h = tolower(substr($0, RSTART + 1, 2))
+			n = (index(hex, substr(h, 1, 1)) - 1) * 16 + index(hex, substr(h, 2, 1)) - 1
+			out = out substr($0, 1, RSTART - 1) sprintf("%c", n)
+			$0 = substr($0, RSTART + 3)
+		}
+		printf "%s%s", out, $0
+	}'
+}
+
+make_workdir() {
+	umask 077
+	WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/ozymandis-backup.XXXXXX")
+	trap 'rm -rf "$WORK"' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+}
+
+# ensure_repository creates the repository the first time.
+#
+# Only when restic says there is none. init refuses to touch one that exists,
+# so a storage error that happens to read the same way ends in a message and
+# not in a second repository.
+ensure_repository() {
+	if restic cat config >/dev/null 2>"${WORK}/restic.err"; then
+		return 0
+	fi
+	if grep -qiE 'is there a repository|repository does not exist' "${WORK}/restic.err"; then
+		say "creating the backup repository"
+		restic init >/dev/null 2>"${WORK}/restic.err" && return 0
+	fi
+	sed 's/^/    /' "${WORK}/restic.err" >&2
+	die "cannot open the backup repository — check RESTIC_REPOSITORY, RESTIC_PASSWORD and the storage key in ${BACKUP_ENV}"
+}
+
+cmd_run() {
+	extra=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--tag) [ -n "${2:-}" ] || die "--tag needs a value"; extra="$2"; shift 2 ;;
+			*) die "unknown option '$1'" ;;
+		esac
+	done
+
+	load_settings
+	load_database
+	need_cmd pg_dump || die "pg_dump is not installed"
+	make_workdir
+
+	# Written to a file first, and never piped into restic. A pipeline's status
+	# is its last command's, so a dump that died halfway would be stored, and
+	# reported, as a good backup. Uncompressed because restic compresses and
+	# deduplicates, and cannot see through somebody else's compression.
+	pg_dump -w -Fc -Z 0 --dbname="$(db_url "$LIVE_DB")" -f "${WORK}/${DUMP_NAME}" \
+		|| die "the database dump failed — nothing was stored"
+	[ -s "${WORK}/${DUMP_NAME}" ] || die "the database dump is empty — nothing was stored"
+
+	ensure_repository
+	# Removes only locks whose owner is gone: one left by a run that lost power
+	# would otherwise stop every backup after it.
+	restic unlock >/dev/null 2>&1 || true
+	restic backup --quiet --stdin --stdin-filename "$DUMP_NAME" \
+		--tag "$TAG" ${extra:+--tag "$extra"} < "${WORK}/${DUMP_NAME}" \
+		|| die "the dump could not be stored"
+	say "stored a backup of ${LIVE_DB}"
+
+	# By host, so two installs that share a repository do not count, and
+	# delete, each other's backups.
+	restic forget --quiet --tag "$TAG" --group-by host --prune \
+		--keep-last "$KEEP_LAST" --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --keep-monthly "$KEEP_MONTHLY" \
+		|| warn "the backup is stored, but old ones could not be removed"
+
+	# Through stdin: the address is what proves a ping came from this server.
+	if [ -n "${HEALTHCHECK_URL:-}" ]; then
+		printf 'url = "%s"\n' "$HEALTHCHECK_URL" \
+			| curl -fsS --max-time 10 --retry 3 -o /dev/null -K - \
+			|| warn "the backup is stored, but HEALTHCHECK_URL did not answer"
+	fi
+}
+
+cmd_list() {
+	load_settings
+	restic snapshots --tag "$TAG"
+}
+
+cmd_check() {
+	load_settings
+	restic check
+}
+
+# admin_psql runs SQL that creates or renames databases.
+#
+# The installer's role may do neither, so on a local server this is the
+# postgres superuser. Against a managed database it is the role itself, which
+# there usually may. Names reach SQL as psql variables, quoted by psql.
+admin_psql() {
+	case "$DB_HOST" in
+		127.0.0.1|localhost|'[::1]'|'')
+			if [ "$(id -u)" = "0" ] && id -u postgres >/dev/null 2>&1; then
+				( cd / && su postgres -s /bin/sh -c 'exec psql -X -q -v ON_ERROR_STOP=1 -d postgres "$@"' -- psql "$@" )
+				return
+			fi ;;
+	esac
+	psql -X -q -w -v ON_ERROR_STOP=1 -d "$(db_url postgres)" "$@"
+}
+
+db_exists() {
+	[ "$(printf "SELECT 1 FROM pg_database WHERE datname = :'n';\n" | admin_psql -tA -v n="$1")" = "1" ]
+}
+
+create_db() {
+	printf 'CREATE DATABASE :"n" OWNER :"o";\n' | admin_psql -v n="$1" -v o="$DB_USER" \
+		|| die "could not create the database '$1' — create it by hand, owned by ${DB_USER}, and run this again"
+}
+
+rename_db() {
+	printf 'ALTER DATABASE :"a" RENAME TO :"b";\n' | admin_psql -v a="$1" -v b="$2"
+}
+
+service_running() {
+	need_cmd systemctl && systemctl is-active --quiet ozymandis
+}
+
+cmd_restore() {
+	snapshot=""
+	target=""
+	replace="no"
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--target-db) target="${2:-}"; [ -n "$target" ] || die "--target-db needs a name"; shift 2 ;;
+			--replace) replace="yes"; shift ;;
+			-*) die "unknown option '$1'" ;;
+			*) [ -z "$snapshot" ] || die "name one snapshot"; snapshot="$1"; shift ;;
+		esac
+	done
+	[ -n "$snapshot" ] || die "which snapshot? See: ozymandis-backup list"
+	[ -n "$target" ] || die "--target-db NAME is required"
+	case "$target" in *[!A-Za-z0-9_]*) die "use only letters, digits and _ in --target-db" ;; esac
+
+	load_settings
+	load_database
+	need_cmd pg_restore || die "pg_restore is not installed"
+
+	exists="no"
+	if db_exists "$target"; then
+		exists="yes"
+		[ "$replace" = "yes" ] \
+			|| die "the database '${target}' already exists. Give a new name, or --replace to swap it out"
+		if [ "$target" = "$LIVE_DB" ] && service_running; then
+			die "stop Ozymandis before replacing its database: systemctl stop ozymandis"
+		fi
+	fi
+
+	make_workdir
+	restic dump --tag "$TAG" "$snapshot" "/${DUMP_NAME}" > "${WORK}/${DUMP_NAME}" \
+		|| die "could not read snapshot '${snapshot}'"
+	pg_restore --list "${WORK}/${DUMP_NAME}" >/dev/null \
+		|| die "snapshot '${snapshot}' is not a readable dump"
+
+	# Always restored beside whatever is there. The existing database is only
+	# renamed, and only once the new one is complete, so a restore that fails
+	# costs nothing and a restore of the wrong snapshot can be undone.
+	stamp=$(date -u +%Y%m%d%H%M%S)
+	into="$target"
+	[ "$exists" = "yes" ] && into="ozymandis_restore_${stamp}"
+	create_db "$into"
+	pg_restore -w --exit-on-error --single-transaction --no-owner --no-privileges \
+		--dbname="$(db_url "$into")" "${WORK}/${DUMP_NAME}" \
+		|| die "the restore failed. '${into}' is incomplete and can be dropped; nothing else was changed"
+
+	if [ "$exists" = "yes" ]; then
+		old="ozymandis_before_${stamp}"
+		rename_db "$target" "$old" \
+			|| die "could not rename '${target}' — is something still connected? The restored copy is '${into}'"
+		if ! rename_db "$into" "$target"; then
+			rename_db "$old" "$target" || true
+			die "could not put the restored database in place. It is '${into}'"
+		fi
+		say "restored ${snapshot} into ${target}. The previous database is kept as ${old}"
+	else
+		say "restored ${snapshot} into ${target}"
+	fi
+	say "Its secrets open only with the OZYMANDIS_SECRET_KEY that was in use when it was backed up."
+}
+
+main() {
+	cmd="${1:-}"
+	[ $# -gt 0 ] && shift
+	case "$cmd" in
+		run)     cmd_run "$@" ;;
+		list)    cmd_list "$@" ;;
+		restore) cmd_restore "$@" ;;
+		check)   cmd_check "$@" ;;
+		-h|--help|help) usage ;;
+		'') usage >&2; exit 2 ;;
+		*) usage >&2; die "unknown command '${cmd}'" ;;
+	esac
+}
+
+main "$@"
