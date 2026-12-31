@@ -107,6 +107,44 @@ test-backup: ## Run the backup/restore round-trip against MinIO and Postgres
 	-docker rm -f oz-minio oz-pg-src
 	-docker network rm $(BACKUP_NET)
 
+# The control plane's own backup, which is a host script rather than part of the
+# binary, so it is tested on the host it is for: Debian, its Postgres, its
+# restic, and storage that speaks S3.
+CP_BACKUP_NET := oz-cp-backup-test
+CP_BACKUP_IMG := ozymandis-cp-backup:test
+# A small S3 server. Not MinIO, whose images are no longer on Docker Hub.
+S3_IMG := versity/versitygw:v1.0.14@sha256:5192635d035301e7b7c46857a3bad8453d7b4253a8aac36e0be0f1cf30129984
+
+.PHONY: test-control-plane-backup
+test-control-plane-backup: ## Run the control plane backup against S3 storage and Postgres
+	docker build -q -t $(CP_BACKUP_IMG) -f build/host/test.Dockerfile build/host
+	-@docker rm -f oz-cp-s3 >/dev/null 2>&1
+	-@docker network create $(CP_BACKUP_NET) >/dev/null 2>&1
+	@docker run -d --name oz-cp-s3 --network $(CP_BACKUP_NET) --tmpfs /data \
+		$(S3_IMG) --access oztest --secret oztest123 posix /data >/dev/null
+	@docker run --rm --network $(CP_BACKUP_NET) \
+		-e REPO=s3:http://oz-cp-s3:7070/backups/control-plane $(CP_BACKUP_IMG); \
+		code=$$?; \
+		docker rm -f oz-cp-s3 >/dev/null 2>&1; \
+		docker network rm $(CP_BACKUP_NET) >/dev/null 2>&1; \
+		exit $$code
+
+# A whole install in containers, driven through oz and the dashboard and then
+# thrown away. Needs Docker, Go, curl and k3d. KEEP=1 leaves it running.
+export K3D ?= k3d
+
+.PHONY: e2e
+e2e: ## Test a real install: image apps only, a few minutes
+	build/e2e/smoke.sh
+
+.PHONY: e2e-full
+e2e-full: ## The same, plus builds, private repositories and backups
+	FULL=1 build/e2e/smoke.sh
+
+.PHONY: e2e-encryption
+e2e-encryption: ## Search a K3s datastore for a secret, with install.sh's flags and without
+	build/e2e/encryption.sh
+
 .PHONY: vet
 vet: ## Run go vet
 	$(GO) vet ./...

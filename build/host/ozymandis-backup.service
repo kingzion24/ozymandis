@@ -1,0 +1,20 @@
+[Unit]
+Description=Back up the Ozymandis control plane's database
+Documentation=https://github.com/kingzion24/ozymandis
+After=network-online.target postgresql.service
+Wants=network-online.target
+ConditionPathExists=/etc/ozymandis/backup.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ozymandis-backup run
+CacheDirectory=ozymandis-backup
+Environment=RESTIC_CACHE_DIR=/var/cache/ozymandis-backup
+# A dump or an upload that hangs must end, or the timer never fires again.
+TimeoutStartSec=2h
+Nice=10
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes

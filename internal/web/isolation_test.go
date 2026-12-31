@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/kingzion24/ozymandis/internal/account"
 	"github.com/kingzion24/ozymandis/internal/app"
 )
@@ -230,6 +232,7 @@ func TestFailedActionsDoNotReportSuccess(t *testing.T) {
 
 	for _, path := range []string{
 		"/apps/web/scale", "/apps/web/redeploy", "/apps/web/delete",
+		"/apps/web/deployments/" + uuid.NewString() + "/rollback",
 	} {
 		req := httptest.NewRequest(http.MethodPost, path,
 			strings.NewReader("replicas=2"))
@@ -252,6 +255,9 @@ func (f *failingApps) Scale(context.Context, string, string, int32) (app.App, er
 }
 func (f *failingApps) Redeploy(context.Context, string, string) error {
 	return errors.New("nope")
+}
+func (f *failingApps) Rollback(context.Context, string, string, uuid.UUID) (app.Deployment, error) {
+	return app.Deployment{}, errors.New("nope")
 }
 func (f *failingApps) Delete(context.Context, string, string) error {
 	return errors.New("nope")

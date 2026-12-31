@@ -496,3 +496,15 @@ func TestTheLogPaneSendsTheZoneToRenderStreamedLinesIn(t *testing.T) {
 		t.Errorf("the log pane does not carry %s", want)
 	}
 }
+
+// A log that was removed is not a build that printed nothing, which is what an
+// empty one says.
+func TestARemovedBuildLogSaysSo(t *testing.T) {
+	d := liveDeploy()
+	d.View, d.HasBuild = viewBuild, true
+	d.Build = app.Build{Status: app.BuildSucceeded, LogRemoved: true}
+	html := renderPanel(t, d)
+	if !strings.Contains(html, "removed after 30 days") || strings.Contains(html, "The build wrote nothing") {
+		t.Error("the panel does not say that the log was removed")
+	}
+}

@@ -113,20 +113,41 @@ func (s NamespaceSpec) Validate() error {
 // ResourceLimits expresses CPU and memory bounds using Kubernetes quantity
 // strings ("500m", "512Mi").
 type ResourceLimits struct {
-	DefaultCPU    string // applied to containers that request nothing
+	// The limit given to a container that sets none: the most it may use.
+	DefaultCPU    string
 	DefaultMemory string
-	MaxCPU        string // ceiling any single container may request
-	MaxMemory     string
+
+	// The request given to a container that sets none: what the scheduler
+	// reserves for it, whether or not it is used.
+	DefaultCPURequest    string
+	DefaultMemoryRequest string
+
+	MaxCPU    string // ceiling any single container may request
+	MaxMemory string
 }
 
 // DefaultLimits is the fallback applied when a NamespaceSpec leaves Limits
 // empty. Modest on purpose: a self-hoster running a single node should not have
 // one runaway container evict everything else.
+//
+// The request is far below the limit because they answer different questions.
+// One figure used to serve as both, 100m and 128Mi: a tenth of a core made an
+// ordinary Node or Python app take minutes to start, and many were killed for
+// memory before they had, which looks like a broken app. Raising that single
+// figure instead would reserve a whole core per idle app, and a two-core
+// server would fit about two.
+//
+// The cost is that limits can add up to more memory than the node has. When
+// that much is really in use the kernel kills something, most likely a
+// container well over its request — so an app that matters should be given a
+// request that matches what it uses.
 var DefaultLimits = ResourceLimits{
-	DefaultCPU:    "100m",
-	DefaultMemory: "128Mi",
-	MaxCPU:        "2",
-	MaxMemory:     "4Gi",
+	DefaultCPU:           "1",
+	DefaultMemory:        "512Mi",
+	DefaultCPURequest:    "50m",
+	DefaultMemoryRequest: "128Mi",
+	MaxCPU:               "2",
+	MaxMemory:            "4Gi",
 }
 
 // ParseCPUQuantity reads a Kubernetes CPU quantity — "500m" or "2" — as
@@ -188,13 +209,19 @@ func ParseMemoryQuantity(s string) (bytes int64, err error) {
 	return n, nil
 }
 
-// OrEmpty returns l, substituting DefaultLimits for any unset field.
+// OrDefaults returns l, substituting DefaultLimits for any unset field.
 func (l ResourceLimits) OrDefaults() ResourceLimits {
 	if l.DefaultCPU == "" {
 		l.DefaultCPU = DefaultLimits.DefaultCPU
 	}
 	if l.DefaultMemory == "" {
 		l.DefaultMemory = DefaultLimits.DefaultMemory
+	}
+	if l.DefaultCPURequest == "" {
+		l.DefaultCPURequest = DefaultLimits.DefaultCPURequest
+	}
+	if l.DefaultMemoryRequest == "" {
+		l.DefaultMemoryRequest = DefaultLimits.DefaultMemoryRequest
 	}
 	if l.MaxCPU == "" {
 		l.MaxCPU = DefaultLimits.MaxCPU
@@ -970,6 +997,31 @@ type Builder interface {
 	// started it does not survive a restart and never existed on the other
 	// replicas, but the Job is there for all of them to read.
 	BuildState(ctx context.Context, jobName string) (BuildState, error)
+}
+
+// RemoteReader reports the commit at the head of each repository.
+//
+// Optional, like Builder: an orchestrator without it is a working one whose
+// installs need webhooks.
+type RemoteReader interface {
+	// RemoteHeads answers for as many repositories as it is asked about in one
+	// pass, keyed by RemoteRequest.Key. One that cannot be read is an entry with
+	// an Err; the error returned is for a pass that did not happen at all.
+	RemoteHeads(ctx context.Context, reqs []RemoteRequest) (map[string]RemoteHead, error)
+}
+
+// RemoteRequest names one branch of one repository.
+type RemoteRequest struct {
+	Key     string // the caller's id for the entry
+	RepoURL string
+	Ref     string
+	SSHKey  []byte // empty for a public repository
+}
+
+// RemoteHead is what was found there.
+type RemoteHead struct {
+	SHA string
+	Err string // why it could not be read; empty on success
 }
 
 // BuildState is what the cluster knows about a build.

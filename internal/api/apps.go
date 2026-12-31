@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -316,6 +317,37 @@ func (s *Server) appDeploy(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Rollback is the body of POST /apps/{name}/rollback. With no deployment named
+// it goes back to the last different version that was live.
+type Rollback struct {
+	DeploymentID string `json:"deployment_id,omitempty"`
+}
+
+// appRollback puts an image that was live before back. Nothing is built, so the
+// deployment it returns has already been applied and only has to start.
+func (s *Server) appRollback(w http.ResponseWriter, r *http.Request) {
+	var in Rollback
+	if err := decodeJSON(r, &in); err != nil && !errors.Is(err, io.EOF) {
+		writeInvalid(w, "that body is not the JSON this expects: "+err.Error())
+		return
+	}
+	var target uuid.UUID
+	if in.DeploymentID != "" {
+		var err error
+		if target, err = uuid.Parse(in.DeploymentID); err != nil {
+			writeInvalid(w, "deployment_id is not a deployment id")
+			return
+		}
+	}
+
+	d, err := s.apps.Rollback(r.Context(), ownerOf(r).ID, chi.URLParam(r, "name"), target)
+	if err != nil {
+		writeServiceError(w, s.log, "roll back app", err)
+		return
+	}
+	writeJSON(w, s.log, http.StatusAccepted, map[string]any{"deployment": deploymentOut(d)})
+}
+
 // Scale is the body of POST /apps/{name}/scale.
 type Scale struct {
 	Replicas *int32 `json:"replicas"`
@@ -400,6 +432,10 @@ type Deployment struct {
 	ReleaseStatus string `json:"release_status,omitempty"`
 	ReleaseLog    string `json:"release_log,omitempty"`
 
+	// CanRollback is whether POST /rollback would take this deployment and
+	// change what is running.
+	CanRollback bool `json:"can_rollback"`
+
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
@@ -415,6 +451,7 @@ func deploymentOut(d app.Deployment) Deployment {
 
 		ReleaseStatus: d.ReleaseStatus,
 		ReleaseLog:    d.ReleaseLog,
+		CanRollback:   d.CanRollback,
 
 		StartedAt:  d.StartedAt,
 		FinishedAt: d.FinishedAt,

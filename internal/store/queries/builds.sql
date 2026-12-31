@@ -46,3 +46,25 @@ UPDATE builds SET job_name = @job_name WHERE id = @id;
 -- feeds the reconciler, which is the platform settling its own records rather
 -- than a team reading theirs.
 SELECT * FROM builds WHERE status = 'running' ORDER BY started_at;
+
+-- Removes the text of old build logs, a batch at a time, and keeps their rows. A
+-- log goes only when it is both old and not among its app's latest: an app nobody
+-- has touched for a year still shows how it was built. octet_length reads the
+-- size a stored value has without fetching the value.
+-- name: PruneBuildLogs :execrows
+UPDATE builds SET log = '', log_pruned_at = now()
+WHERE id IN (
+    SELECT old.id FROM (
+        SELECT b.id, b.status, b.log_pruned_at, octet_length(b.log) AS size,
+               coalesce(b.finished_at, b.started_at) AS ended,
+               row_number() OVER (PARTITION BY b.app_id ORDER BY b.started_at DESC, b.id) AS nth
+        FROM builds b
+    ) old
+    WHERE old.nth > @keep::integer
+      AND old.ended < @ended_before::timestamptz
+      AND old.status <> 'running'
+      AND old.log_pruned_at IS NULL
+      AND old.size > 0
+    LIMIT @batch::integer
+)
+AND status <> 'running';

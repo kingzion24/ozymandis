@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -351,17 +352,50 @@ func TestLivenessIsOptIn(t *testing.T) {
 	}
 }
 
-func TestNoHealthPathMeansNoProbes(t *testing.T) {
-	ctx := context.Background()
-	o, client := testOrchestrator(t)
+// With no health path an app is ready once something listens on its port. It
+// used to be ready as soon as it started, so every deploy sent visitors to a
+// process that was not listening yet. Still no liveness probe: that one kills.
+func TestNoHealthPathMeansThePortIsTried(t *testing.T) {
+	for name, port := range map[string]int32{"a web app": 8080, "postgres": 5432, "redis": 6379} {
+		t.Run(name, func(t *testing.T) {
+			o, client := testOrchestrator(t)
+			spec := testSpec()
+			spec.Port = port
+			if err := o.ApplyApp(context.Background(), spec); err != nil {
+				t.Fatalf("ApplyApp: %v", err)
+			}
+			first := containerOf(t, client, "ozymandis-demo", "web")
+			p := first.ReadinessProbe
+			if p == nil || p.TCPSocket == nil || p.TCPSocket.Port.IntVal != port {
+				t.Fatalf("readiness probe = %+v, want a connection to port %d", p, port)
+			}
+			if p.HTTPGet != nil {
+				t.Error("it asks for a page, which not every app has")
+			}
+			if first.LivenessProbe != nil {
+				t.Error("a liveness probe nobody asked for would restart the app")
+			}
 
-	if err := o.ApplyApp(ctx, testSpec()); err != nil {
+			if err := o.ApplyApp(context.Background(), spec); err != nil {
+				t.Fatal(err)
+			}
+			if again := containerOf(t, client, "ozymandis-demo", "web"); !reflect.DeepEqual(first, again) {
+				t.Error("the same spec applied twice gave a different container, which restarts it")
+			}
+		})
+	}
+}
+
+// A worker listens on nothing, and says so with a port of 0.
+func TestNoPortMeansNoProbe(t *testing.T) {
+	o, client := testOrchestrator(t)
+	spec := testSpec()
+	spec.Port = 0
+	if err := o.ApplyApp(context.Background(), spec); err != nil {
 		t.Fatalf("ApplyApp: %v", err)
 	}
-	c := containerOf(t, client, "ozymandis-demo", "web")
-
-	if c.ReadinessProbe != nil || c.LivenessProbe != nil {
-		t.Fatal("probes were added to a workload that asked for none")
+	if c := containerOf(t, client, "ozymandis-demo", "web"); c.ReadinessProbe != nil || c.LivenessProbe != nil {
+		t.Fatal("a worker was given a probe it can never pass")
 	}
 }
 

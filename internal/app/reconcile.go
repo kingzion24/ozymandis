@@ -133,7 +133,9 @@ func (s *Service) settleBuild(
 	// And the deployment waiting on it. A build is only ever started for a
 	// deployment, so one left running is a row the deployments list would
 	// keep showing as in progress forever.
-	s.endDeployment(ctx, row.OwnerID, row.DeploymentID, errors.New(message))
+	if s.endDeployment(ctx, row.OwnerID, row.DeploymentID, errors.New(message)) {
+		s.alertDeployByID(ctx, row.OwnerID, row.AppID, message)
+	}
 }
 
 // RunReconciler settles builds until the context is cancelled.
@@ -145,6 +147,7 @@ func (s *Service) RunReconciler(ctx context.Context) {
 	tick := time.NewTicker(ReconcileInterval)
 	defer tick.Stop()
 
+	var backupsChecked time.Time
 	for {
 		if err := s.ReconcileBuilds(ctx); err != nil {
 			s.log.Warn("reconcile builds", slog.String("error", err.Error()))
@@ -153,6 +156,12 @@ func (s *Service) RunReconciler(ctx context.Context) {
 		// already been finished with the build's own reason.
 		if err := s.ReconcileDeployments(ctx); err != nil {
 			s.log.Warn("reconcile deployments", slog.String("error", err.Error()))
+		}
+		if time.Since(backupsChecked) >= backupCheckInterval {
+			backupsChecked = time.Now()
+			if err := s.CheckBackups(ctx); err != nil {
+				s.log.Warn("check backups", slog.String("error", err.Error()))
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -176,13 +185,17 @@ const staleDeployAfter = deployTimeout + 5*time.Minute
 // here, so age is the evidence: nothing can still be working on a deployment
 // older than the cap every deploy runs under.
 func (s *Service) ReconcileDeployments(ctx context.Context) error {
+	const message = "the deploy stopped without finishing — this usually means " +
+		"Ozymandis was restarted while it was running. Deploy again"
 	rows, err := s.q.FailStaleDeployments(ctx, dbgen.FailStaleDeploymentsParams{
-		Message: "the deploy stopped without finishing — this usually means " +
-			"Ozymandis was restarted while it was running. Deploy again",
+		Message:       message,
 		StartedBefore: time.Now().Add(-staleDeployAfter),
 	})
 	if err != nil {
 		return fmt.Errorf("app: fail stale deployments: %w", err)
+	}
+	for _, row := range rows {
+		s.alertDeployByID(ctx, row.OwnerID, row.AppID, message)
 	}
 	if len(rows) > 0 {
 		s.log.Info("failed deployments that were no longer running",

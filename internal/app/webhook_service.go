@@ -94,6 +94,17 @@ func (s *Service) deployFromPush(
 		return WebhookResult{}, fmt.Errorf("app: parse push: %w", err)
 	}
 
+	// Recorded even when the push is about to be declined. The poller knows only
+	// that a head is new, not which files changed, so a commit declined here and
+	// not written down is one it would deploy.
+	if ev.Branch() == a.Repo.Ref() && ev.After != "" && !isZeroSHA(ev.After) {
+		if err := s.q.RecordSeenSHA(ctx, dbgen.RecordSeenSHAParams{
+			OwnerID: a.OwnerID, ID: a.ID, PolledSha: ev.After,
+		}); err != nil {
+			return WebhookResult{}, fmt.Errorf("app: record the pushed commit: %w", err)
+		}
+	}
+
 	ok, reason := ShouldDeploy(a, ev)
 	if !ok {
 		s.log.Info("push did not deploy",
@@ -101,18 +112,14 @@ func (s *Service) deployFromPush(
 		return WebhookResult{AppName: a.Name, Reason: reason}, nil
 	}
 
-	// Recorded BEFORE the deploy starts, so a redelivery arriving while the
-	// first build is still running does not start a second one. The deploy is
-	// backgrounded and takes minutes; GitHub's redelivery window is shorter
-	// than that.
-	if err := s.q.SetAppLastDeployedSHA(ctx, dbgen.SetAppLastDeployedSHAParams{
-		OwnerID: a.OwnerID, ID: a.ID, LastDeployedSha: ev.After,
-	}); err != nil {
-		return WebhookResult{}, fmt.Errorf("app: record the deployed commit: %w", err)
-	}
-
-	if err := s.Redeploy(ctx, a.OwnerID, a.Name); err != nil {
+	refused, err := s.deployCommit(ctx, a, ev.After, false)
+	if err != nil {
 		return WebhookResult{AppName: a.Name}, err
+	}
+	if refused != "" {
+		s.log.Info("push did not deploy",
+			slog.String("app", a.Name), slog.String("reason", refused))
+		return WebhookResult{AppName: a.Name, Reason: refused}, nil
 	}
 
 	s.log.Info("push deployed",

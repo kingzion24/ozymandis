@@ -37,9 +37,9 @@ jobs:
       OZYMANDIS_TEST_DATABASE_URL: postgres://ozymandis:ozymandis@localhost:5432/ozymandis?sslmode=disable
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
@@ -61,10 +61,29 @@ jobs:
 
       # These two get piped into a root shell on somebody else's machine, which
       # is the least forgiving place for a quoting mistake to surface.
-      - name: Shellcheck the install and upgrade scripts
+      - name: Shellcheck the scripts that run as root
         run: |
-          shellcheck -s sh install.sh upgrade.sh
+          shellcheck -s sh install.sh upgrade.sh build/host/ozymandis-backup build/host/ozymandis-deploy
           sh -n install.sh && sh -n upgrade.sh
+
+      - name: Test what the deploy account may run
+        run: |
+          sh build/host/test-deploy.sh
+          sudo visudo -cf build/host/sudoers-ozymandis-deploy
+
+      # A tag is a name its owner can move, and the release workflow holds access
+      # to the server. A commit is the thing that was reviewed.
+      - name: Workflows are valid and every action is pinned
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          if grep -rnE 'uses: +[^ .][^ ]*@' .github/workflows | grep -vE '@[0-9a-f]{40} # v[0-9]'; then
+            echo "::error::pin these to a commit, with the version as a comment"
+            exit 1
+          fi
+
+      # Fails only on a vulnerable function this code can actually reach.
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
       - name: Vet
         run: go vet ./...
@@ -98,6 +117,9 @@ jobs:
 
       - name: Test
         run: go test ./... -race -count=1
+
+      - name: Test the control plane backup
+        run: make test-control-plane-backup
 
       - name: Build
         run: CGO_ENABLED=0 go build ./...

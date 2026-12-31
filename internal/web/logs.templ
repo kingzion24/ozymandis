@@ -280,6 +280,9 @@ templ buildLogView(d DeployLogsData) {
 					if d.Build.Running() {
 						<p class="font-medium text-foreground">Starting the build…</p>
 						<p>Output appears here as it arrives.</p>
+					} else if d.Build.LogRemoved {
+						<p class="font-medium text-foreground">This log was removed after 30 days</p>
+						<p>The logs of an app's last 10 builds are kept however old they are.</p>
 					} else {
 						<p class="font-medium text-foreground">The build wrote nothing</p>
 						<p>It ended before any step produced output.</p>

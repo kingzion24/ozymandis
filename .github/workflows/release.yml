@@ -20,12 +20,16 @@ on:
         required: true
         type: string
 
+# Read by default. Only the job that publishes may write, and the one that signs
+# in to the server is not it.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     # The same database ci.yml gives the tests, for the same reason and then
     # one more. Without it every store, account, domain, app and web test that
@@ -63,11 +67,11 @@ jobs:
       # default would be that branch, and building a tag from whatever has
       # landed on the branch since is how a v0.2.3 tarball ends up containing
       # something that is not v0.2.3.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.version || github.ref_name }}
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
@@ -128,7 +132,10 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
               go build -trimpath -ldflags "-s -w" \
               -o "dist/oz" ./cmd/oz
-            tar -czf "dist/ozymandis_${num}_linux_${arch}.tar.gz" -C dist ozymandis oz
+            tar -czf "dist/ozymandis_${num}_linux_${arch}.tar.gz" \
+              -C dist ozymandis oz \
+              -C ../build/host ozymandis-backup ozymandis-backup.service ozymandis-backup.timer \
+              -C ../.. upgrade.sh
             rm dist/ozymandis dist/oz
           done
           cd dist && sha256sum ./*.tar.gz | sed 's| \./| |' > checksums.txt
@@ -149,7 +156,7 @@ jobs:
             grep -qE "^[0-9a-f]{64}[[:space:]]+\*?${tarball}\$" dist/checksums.txt \
               || { echo "::error::${tarball} has no usable line in checksums.txt"; exit 1; }
             contents=$(tar -tzf "dist/${tarball}")
-            for want in ozymandis oz; do
+            for want in ozymandis oz ozymandis-backup ozymandis-backup.service ozymandis-backup.timer upgrade.sh; do
               printf '%s\n' "$contents" | grep -qx "$want" \
                 || { echo "::error::${tarball} does not contain ${want}"; exit 1; }
             done
@@ -182,6 +189,16 @@ jobs:
     # job that fails on absent secrets, on every release, forever.
     if: github.repository == 'kingzion24/ozymandis'
 
+    # Where an approval can be required before anything reaches the server. That
+    # is a setting on the environment, not something this file can turn on.
+    environment: production
+
+    # One at a time, and never cancelled midway: two upgrades at once would each
+    # keep the other's half-installed binary as the one to roll back to.
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+
     # Resolved again rather than passed down: a job-level env does not reach
     # another job, and the deploy asking a different question from the build
     # about which version this is would be the worst possible way to be wrong.
@@ -199,7 +216,7 @@ jobs:
       # what the tailnet ACL grants SSH to — a runner is not a person and
       # should not carry a person's access.
       - name: Join the tailnet
-        uses: tailscale/github-action@v3
+        uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3.3.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
@@ -238,7 +255,24 @@ jobs:
       # outage. --version pins it to the tag that triggered this run instead of
       # letting the script resolve "latest", which is a different question with
       # a different answer during a race between two releases.
+      #
+      # Two ways in, while the server moves from one to the other. With the
+      # repository variable DEPLOY_USER set to "deploy" the runner signs in as an
+      # account that can run ozymandis-deploy and nothing else, and what runs is
+      # the upgrade.sh the previous release installed. Without it this is the old
+      # path: root, and a script fetched on the spot. Delete that step once a
+      # release has gone out the new way.
       - name: Upgrade the server
+        if: vars.DEPLOY_USER == 'deploy'
+        env:
+          HOST: ${{ secrets.OZYMANDIS_SSH_HOST }}
+        run: |
+          set -eu
+          ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 \
+            "deploy@${HOST}" "sudo -n /usr/local/bin/ozymandis-deploy ${VERSION}"
+
+      - name: Upgrade the server, as root
+        if: vars.DEPLOY_USER != 'deploy'
         env:
           HOST: ${{ secrets.OZYMANDIS_SSH_HOST }}
         run: |

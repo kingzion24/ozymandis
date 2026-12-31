@@ -44,8 +44,7 @@ func TestABuildJobIsBounded(t *testing.T) {
 	}
 }
 
-// A task left to the namespace default gets 128Mi — sized for a small web
-// process, not for a migration or a pg_dump piped into restic.
+// A task left to the namespace default gets a limit sized for a web process, not for a migration or a pg_dump piped into restic.
 func TestATaskStatesItsOwnResources(t *testing.T) {
 	job := taskJob(orchestrator.TaskSpec{
 		Ref:     orchestrator.Ref{Owner: "team-a", Namespace: "ozymandis-a", Name: "web-release"},
@@ -58,15 +57,15 @@ func TestATaskStatesItsOwnResources(t *testing.T) {
 	if limit.IsZero() {
 		t.Fatal("the task has no memory limit of its own, so it runs at the namespace default")
 	}
-	if limit.Cmp(*orchestrator128Mi()) <= 0 {
-		t.Errorf("memory limit %s is no more than the 128Mi default it exists to escape", limit)
+	if limit.Cmp(*defaultMemoryLimit()) <= 0 {
+		t.Errorf("memory limit %s is no more than the default it exists to escape", limit)
 	}
 	if c.Resources.Requests.Memory().Cmp(*limit) >= 0 {
 		t.Error("the request is as large as the limit, so a task could fail to schedule on a busy node")
 	}
 }
 
-func orchestrator128Mi() *resource.Quantity {
+func defaultMemoryLimit() *resource.Quantity {
 	q := resource.MustParse(orchestrator.DefaultLimits.DefaultMemory)
 	return &q
 }

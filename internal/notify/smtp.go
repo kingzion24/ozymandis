@@ -2,11 +2,13 @@ package notify
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/smtp"
 	"strings"
+	"time"
 )
 
 // SMTPConfig describes an SMTP relay.
@@ -45,7 +47,13 @@ func NewSMTP(cfg SMTPConfig) (Mailer, error) {
 
 type smtpMailer struct{ cfg SMTPConfig }
 
-func (m *smtpMailer) Send(_ context.Context, msg Message) error {
+// sendTimeout is for a caller whose context has no deadline of its own.
+const sendTimeout = 30 * time.Second
+
+// Send speaks to the relay as smtp.SendMail does, with an end to it. SendMail
+// takes no context and sets no deadline, so a relay that accepts the connection
+// and then says nothing holds its caller for good.
+func (m *smtpMailer) Send(ctx context.Context, msg Message) error {
 	if err := msg.Validate(); err != nil {
 		return err
 	}
@@ -60,11 +68,59 @@ func (m *smtpMailer) Send(_ context.Context, msg Message) error {
 		auth = smtp.PlainAuth("", m.cfg.Username, m.cfg.Password, host)
 	}
 
-	if err := smtp.SendMail(m.cfg.Addr, auth, m.cfg.From,
-		[]string{msg.To}, m.wire(msg)); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", m.cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("notify: smtp connect: %w", err)
+	}
+	defer conn.Close() //nolint:errcheck // Quit has closed it when all went well
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return fmt.Errorf("notify: smtp connect: %w", err)
+		}
+	}
+	if err := m.converse(conn, host, auth, msg); err != nil {
 		return fmt.Errorf("notify: smtp send: %w", err)
 	}
 	return nil
+}
+
+func (m *smtpMailer) converse(conn net.Conn, host string, auth smtp.Auth, msg Message) error {
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(&tls.Config{ServerName: host}); err != nil {
+			return err
+		}
+	}
+	if auth != nil {
+		if ok, _ := c.Extension("AUTH"); !ok {
+			return errors.New("the relay does not offer sign-in, and a username is set")
+		}
+		if err := c.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(m.cfg.From); err != nil {
+		return err
+	}
+	if err := c.Rcpt(msg.To); err != nil {
+		return err
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(m.wire(msg)); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return c.Quit()
 }
 
 // wire builds the RFC 5322 message.
@@ -77,6 +133,7 @@ func (m *smtpMailer) wire(msg Message) []byte {
 	b.WriteString("From: " + sanitizeHeader(m.cfg.From) + "\r\n")
 	b.WriteString("To: " + sanitizeHeader(msg.To) + "\r\n")
 	b.WriteString("Subject: " + sanitizeHeader(msg.Subject) + "\r\n")
+	b.WriteString("Date: " + time.Now().Format(time.RFC1123Z) + "\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
 	b.WriteString("\r\n")

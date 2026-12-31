@@ -97,6 +97,9 @@ rather than as the wrong file having been handed over.
 | `/usr/local/bin/oz` | The CLI |
 | `/etc/ozymandis/ozymandis.env` | Configuration, including generated secrets |
 | `/etc/systemd/system/ozymandis.service` | The unit |
+| `/usr/local/bin/ozymandis-backup` | Backs up the control plane's database |
+| `/etc/ozymandis/backup.env` | Its settings, written by you. No file, no backups |
+| `/etc/systemd/system/ozymandis-backup.timer` | Runs it every night, once enabled |
 
 The service runs as the `ozymandis` user. Its Postgres role is `ozymandis` and
 its database is `ozymandis_command_center`.
@@ -363,6 +366,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 truncated. In CI, printing this on failure turns "the deploy failed" into the
 compiler error that caused it.
 
+A build's log is removed once it is over 30 days old, unless it is one of the app's
+last 10. The commit and the result stay in the history.
+
 ---
 
 ## Running it day to day
@@ -384,15 +390,71 @@ oz scale --app web 3
 > second form silently ignores `--app` and then complains it was given three
 > arguments instead of one.
 
+### Going back to the version before
+
+```sh
+oz rollback --app web --watch            # the last different version that was live
+oz releases --app web                    # or pick one: ids are in the last column
+oz rollback --app web 3f0c…              # and name it
+```
+
+The dashboard has the same on the app's deployment list. Nothing is built, so it
+takes as long as the app takes to start.
+
+**Only the image goes back.** Variables, secrets, storage and databases stay as they
+are, and the release command does not run. If the bad version changed your database
+in a way the older one cannot read, a rollback will not help.
+
+Deploy on push carries on. The version you rolled back from is not deployed again, and
+the next push deploys as usual.
+
+### Removing old images
+
+Every build leaves an image in your registry, and nothing removes them unless you
+ask for it:
+
+```sh
+OZYMANDIS_PRUNE_IMAGES=true
+```
+
+Without it, a line in the log once a day says how many could go and names some of
+them. With it, they are removed. Always kept: whatever an app runs, whatever a deploy
+is working on, and the last 10 versions of each app that went live, so that you can go
+back to them. An older version stays in the history and can no longer be rolled back
+to. The images of a deleted app go too.
+
+Only images that this install built are ever removed. Anything else in the same
+registry account is left alone.
+
+- **A registry you run yourself** has to allow it, with
+  `REGISTRY_STORAGE_DELETE_ENABLED=true`, and frees the disk only when it is told to
+  clean up. Do that while nothing is being pushed:
+
+  ```sh
+  docker exec <registry> registry garbage-collect /etc/docker/registry/config.yml
+  ```
+
+- **GitHub's registry** (`ghcr.io`) does not support this. Old images stay there, and
+  the log says so. Remove them on the package's page.
+
 ### Giving an app more than the default
 
-Every app starts on the namespace default — 100m CPU, 128Mi memory — until it
-asks for something else:
+Every app starts on the namespace default until it asks for something else:
+
+| | Request (reserved for it) | Limit (the most it may use) |
+|---|---|---|
+| CPU | 50m | 1 |
+| Memory | 128Mi | 512Mi |
+
+An app that goes over its memory limit is killed and restarted. The limits of all
+your apps together may add up to more memory than the server has; if they really
+use it all at once, the kernel kills something, most likely an app well over its
+request. Give an app that matters a memory request that matches what it uses.
 
 ```sh
 oz resources set --app web --cpu-request 250m --cpu-limit 500m \
     --memory-request 256Mi --memory-limit 512Mi
-oz status --app web           # shows the request/limit for cpu and memory
+oz status --app web           # shows any request/limit you have set
 oz resources set --app web --cpu-limit ""   # clears it back to the default
 ```
 
@@ -405,6 +467,28 @@ The dashboard has the same thing on an app's **Settings** tab, under
 **Resources** — four fields, pre-filled with whatever is set today, submitted
 together. Clearing a field there and saving is how you clear it back to the
 default from the browser.
+
+### Hearing about failures
+
+A deploy that a push started, or a backup at three in the morning, fails with
+nobody watching. **Settings → Alerts** says who is told: a Slack or Discord
+incoming webhook, or an email address. Owners and admins of a team manage its
+destinations, and each hears only about that team's apps.
+
+| You are told when | |
+|---|---|
+| a deploy fails | including one that is accepted and never becomes ready |
+| a backup fails, or is late | late is twice the longest time its schedule leaves between two runs |
+| it works again | once, and only after a failure |
+
+A failure is said once and then once a day while it lasts, however often it is
+retried. A webhook has to be a public `https` address, and it is stored sealed,
+because whoever knows it can post to your channel. Only its host is shown again.
+
+**Send a test** sends one now and shows the real error if it does not go through.
+Email needs a mail relay: set `OZYMANDIS_SMTP_ADDR` or `OZYMANDIS_RESEND_API_KEY`.
+Without one, email alerts are only written to Ozymandis's own log. The page is not
+there on an install without `OZYMANDIS_SECRET_KEY`.
 
 ### Getting into a container
 
@@ -501,6 +585,41 @@ that would black-hole your own traffic. So an install that never set it has no
 isolation, and setting it takes effect on each app's next deploy — existing apps
 keep running under the old arrangement until you deploy them.
 
+### What apps can connect to
+
+The same policy limits connections going out. An app can reach its own team's
+apps, DNS and the internet. It cannot reach another team's apps, the Kubernetes
+API, or anything on a private network: `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `100.64.0.0/10` (Tailscale and similar) and `169.254.0.0/16`
+(cloud metadata). Builds are always limited this way, even with no ingress
+namespace set.
+
+If your apps need something on a private network, list it and restart:
+
+```sh
+OZYMANDIS_EGRESS_ALLOW=192.168.1.20,100.101.102.0/24
+```
+
+Each app picks the change up on its next deploy. You need this for:
+
+- a storage server you back up to
+- a Git server or image registry that builds use
+- a database or API that your apps call
+- your own apps' public names, if they resolve to a private address, as they often
+  do on a home network
+- a DNS cache on `169.254.20.10`, if your cluster runs NodeLocal DNSCache
+
+A blocked connection times out rather than being refused. Ozymandis tells you about
+the ones it knows of: it refuses a private backup destination that is not listed,
+and its startup log names any saved destination, repository or registry that is
+blocked. It cannot see addresses inside your apps' variables.
+
+The policy cannot cover the server's own **public** address, because your apps may
+need to call their own public names there. If the dashboard's port should not be
+reachable from apps, close it with a firewall on the server.
+
+### Checking it
+
 K3s runs kube-router in-process, so NetworkPolicy is enforced with nothing extra
 to install. Verify with a pod in one namespace curling a service in another: it
 should hang and time out, not connect.
@@ -557,6 +676,143 @@ the dashboard, the API, and anything that needs them — deploys, log streaming,
 The env file and the database are a pair. The database holds secrets sealed with
 the key in the env file; either one alone will not restore.
 
+### Backing up the control plane
+
+The dumps the upgrader takes are on the server's own disk. If the server is lost,
+so are they. `ozymandis-backup` stores the database somewhere else every night,
+encrypted, using [restic](https://restic.net). It is off until you set it up.
+
+1. Create a bucket, and a storage key that can reach only that bucket.
+2. Write `/etc/ozymandis/backup.env`. Values are taken literally, so do not quote
+   them:
+
+   ```
+   RESTIC_REPOSITORY=s3:https://<endpoint>/<bucket>/control-plane
+   RESTIC_PASSWORD=<a long random password>
+   AWS_ACCESS_KEY_ID=...
+   AWS_SECRET_ACCESS_KEY=...
+   # Optional: fetched after each success, for a service that notices silence.
+   HEALTHCHECK_URL=
+   ```
+
+3. Turn it on, starting with one run you can watch:
+
+   ```sh
+   sudo chmod 0600 /etc/ozymandis/backup.env
+   sudo ozymandis-backup run
+   sudo systemctl enable --now ozymandis-backup.timer
+   ```
+
+4. Put `RESTIC_PASSWORD` and `OZYMANDIS_SECRET_KEY` in a password manager. Neither
+   is in the backup, and without both of them it is of no use.
+
+It keeps the last 3 backups, and 7 daily, 4 weekly and 6 monthly ones. `ozymandis-backup list` shows
+them, `ozymandis-backup check` verifies the storage, and
+`journalctl -u ozymandis-backup` shows each night's run. Once this is set up, an
+upgrade also stores a backup here before it starts.
+
+To look at an old state without touching the live one, restore it under a new name:
+
+```sh
+sudo ozymandis-backup restore latest --target-db ozymandis_look
+```
+
+To go back to it, stop the service and replace the live database. The database you
+replace is renamed and kept, not deleted:
+
+```sh
+sudo systemctl stop ozymandis
+sudo ozymandis-backup restore latest --target-db ozymandis_command_center --replace
+sudo systemctl start ozymandis
+```
+
+This covers the control plane only. Your apps' volumes and databases have their own
+backups, which you set up in the dashboard.
+
+### Encrypting secrets on an existing cluster
+
+An app's secrets are sealed in Ozymandis's database and then written to the cluster,
+where the app reads them. K3s installed by a current `install.sh` encrypts them in its
+own database. On a cluster installed before that they are stored as they are:
+
+```sh
+sudo k3s secrets-encrypt status
+```
+
+**What it protects:** the cluster's database by itself, such as an etcd snapshot or a
+copy of `state.db`. **What it does not:** a copy of the whole disk. K3s keeps the key
+in the same data directory, and the container runtime keeps the environment of running
+containers there. For that, encrypt the disk.
+
+> [!WARNING]
+> K3s says that not following the procedure can leave a cluster permanently
+> corrupted. Do it at a quiet time, with the copy from step 2. Apps keep running while
+> K3s restarts, and can be out of reach for a moment.
+
+These are the steps for one server. For more than one, or if anything here disagrees
+with it, follow
+[the K3s page](https://docs.k3s.io/cli/secrets-encrypt#enable-secrets-encryption-on-an-existing-cluster).
+
+1. Check the version with `k3s --version`. It has to be at least `v1.33.10+k3s1`,
+   `v1.34.6+k3s1` or `v1.35.3+k3s1`, or any later minor version. If it is older,
+   upgrade K3s first.
+2. Copy the data directory with K3s stopped:
+
+   ```sh
+   sudo systemctl stop k3s
+   sudo tar -C /var/lib/rancher/k3s -czpf /root/k3s-server.tgz server
+   sudo systemctl start k3s
+   ```
+
+   To go back to it, stop K3s, move `/var/lib/rancher/k3s/server` aside, unpack the
+   copy in its place, remove the line that step 3 adds, and start K3s. The copy holds
+   every secret in readable form, so delete it when you are done.
+3. Turn it on and restart:
+
+   ```sh
+   sudo k3s secrets-encrypt enable
+   echo 'secrets-encryption: true' | sudo tee -a /etc/rancher/k3s/config.yaml
+   sudo systemctl restart k3s
+   sudo k3s secrets-encrypt status      # Disabled, at the stage "start"
+   ```
+
+   For a short while after a restart these commands only say that there was an error.
+   Wait until `status` answers before going on, here and in the next step.
+4. Encrypt what is there and restart again:
+
+   ```sh
+   sudo k3s secrets-encrypt rotate-keys
+   sudo k3s secrets-encrypt status      # Enabled, at "reencrypt_finished"
+   sudo systemctl restart k3s
+   sudo k3s secrets-encrypt status      # still Enabled
+   ```
+
+5. The old text can stay in the database file for a long time after this, and it is in
+   every earlier copy. For a secret that matters, set a new value where it was issued
+   and in the app.
+
+If the data directory is ever lost, so is the cluster's copy of the secrets. Ozymandis
+still has its own, and writes an app's again on the app's next deploy.
+
+### Moving to a new server
+
+You need your copies of `OZYMANDIS_SECRET_KEY` and `backup.env`.
+
+1. Install Ozymandis on the new server as usual. Pass `--version` with the version
+   the old one ran, so the database and the binary match.
+2. Put `backup.env` in `/etc/ozymandis/` and run
+   `sudo chmod 0600 /etc/ozymandis/backup.env`.
+3. In `/etc/ozymandis/ozymandis.env`, replace `OZYMANDIS_SECRET_KEY` with the
+   original key. Put back your other settings too, such as `OZYMANDIS_APP_DOMAIN`.
+   Leave `OZYMANDIS_DATABASE_URL` as the installer wrote it.
+4. Restore, as above: stop the service, `restore latest --replace`, start it.
+5. Install your ingress controller and point DNS at the new server.
+6. Redeploy each app. The new cluster is empty until you do.
+7. Restore each app's volumes and databases from their own backups.
+8. Enable the timer.
+
+Try this once on a spare machine before you need it.
+
 ---
 
 ## When something is wrong
@@ -574,14 +830,20 @@ journalctl -u ozymandis -n 100 --no-pager
 | Symptom | Usually |
 |---|---|
 | `ImagePullBackOff` | A private image and a registry credential that did not load. The deploy now fails with the registry named rather than deferring it to the pod. |
-| Pods never become ready | The readiness path returns non-200. Probes allow 3s per check, every 10s, 3 failures. A probe that checks a slow dependency fails as a timeout rather than as what it found. |
+| Pods never become ready, no health path set | Nothing is listening on the app's port, or it listens on `127.0.0.1` only. For a worker that takes no traffic, set the port to `0`. |
+| Pods never become ready, health path set | The readiness path returns non-200. Probes allow 3s per check, every 10s, 3 failures. A probe that checks a slow dependency fails as a timeout rather than as what it found. |
 | Restart loop | A liveness probe checking an external dependency. Liveness restarts the container, so wiring a database into it turns one outage into a restart loop that cannot recover. Check dependencies in readiness, not liveness. |
 | Deploy "succeeds", old code serving | You waited for a pod, not for the rollout. Use `oz deploy --watch`. |
 | A secret change did nothing | Fixed — setting a secret rolls the pods. If you are on an older build, redeploy. |
 | Certificate never issues | Port 80 unreachable, or DNS not pointing here yet. |
 | App unreachable but running | `internal = true`, or DNS, or the wildcard record is missing. |
 
-**A word on probes.** Readiness decides whether an instance takes traffic;
+`oz status` and the failed deployment both say which of these it is: an image that
+could not be pulled, one that runs as root, a crash, running out of memory, or a port
+nothing listens on.
+
+**A word on probes.** An app with no health path is ready once something is listening
+on its port. Set a path when your app listens before it can answer. Readiness decides whether an instance takes traffic;
 liveness decides whether it gets killed. Check hard dependencies in readiness
 and nothing external in liveness. An instance that cannot reach its database
 should stop taking requests, not be restarted into a loop.
@@ -596,8 +858,13 @@ Being straight about the edges, so you do not discover them at a bad moment:
 - **Custom domains need a CNAME target you configure yourself**, and there is
   no API for domain verification.
 - **No deploy from a tag or a specific SHA** — deploys take a branch's head.
-- **No metrics or alerting.** `oz logs` and `oz status` are what you have.
-- **Backups are not automated for you.** See [what to back up](#what-to-back-up).
+- **No metrics.** `oz logs` and `oz status` are what you have.
+- **Alerts cover deploys and backups**, and nothing else: not an app that starts
+  crashing later, a full disk, or a server that is down. See
+  [hearing about failures](#hearing-about-failures).
+- **Backups are off until you give them storage.** See
+  [backing up the control plane](#backing-up-the-control-plane). Without it, only
+  the dumps taken before an upgrade exist, on the same disk.
 - **One node** unless you add more yourself.
 
 Every workload is an ordinary Kubernetes Deployment, so `kubectl` keeps working

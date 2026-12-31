@@ -24,7 +24,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/kingzion24/ozymandis/internal/alert"
 	"github.com/kingzion24/ozymandis/internal/domain"
+	"github.com/kingzion24/ozymandis/internal/egress"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
 	"github.com/kingzion24/ozymandis/internal/secret"
 	"github.com/kingzion24/ozymandis/internal/store/dbgen"
@@ -62,11 +64,20 @@ type App struct {
 	// AutoDeploy makes a push to this app's branch deploy it.
 	AutoDeploy bool
 
-	// LastDeployedSHA is the commit last built, so a redelivered webhook does
+	// LastDeployedSHA is the commit that is live, so a redelivered webhook does
 	// not build it again. GitHub redelivers on its own schedule and a person can
 	// replay a delivery, so "have I already built this" must be answerable from
 	// state rather than from trusting the sender not to repeat itself.
 	LastDeployedSHA string
+
+	// AttemptedSHA is the commit a push or a poll last tried to deploy, and
+	// AttemptCount how many times. See ClaimDeployAttempt.
+	AttemptedSHA string
+	AttemptCount int32
+
+	// SeenSHA is the head of the branch when a poll or a webhook last looked,
+	// deployed or not. Empty until then.
+	SeenSHA string
 
 	// DeployKeyPublic is the public half of the key that clones a private
 	// repository, for somebody to paste into their host's settings. The private
@@ -174,6 +185,10 @@ type Deployment struct {
 	// than an approximation: apps.source is written by CreateApp and never
 	// updated, so it cannot have been anything else when this deploy ran.
 	Source string
+
+	// CanRollback is whether going back to this deployment would change
+	// anything and is likely to work: its image was live, and is not now.
+	CanRollback bool
 }
 
 // Ref converts an App to an orchestrator reference.
@@ -251,6 +266,20 @@ type Options struct {
 	// unavailable with the reason rather than offered and failed.
 	Builder Builder
 	Images  Images
+
+	// Egress knows which addresses the cluster's network policy leaves out of
+	// reach. Isolated says that policy applies to apps at all; builds are always
+	// fenced.
+	Egress   egress.Checker
+	Isolated bool
+
+	// Alerter is told when a deploy or a backup fails, and when it works again.
+	// Nil means nobody is.
+	Alerter Alerter
+
+	// PruneImages has old images removed from the registry. Off, they are only
+	// listed in the log.
+	PruneImages bool
 }
 
 // Service manages app lifecycle.
@@ -610,6 +639,13 @@ func (s *Service) Create(ctx context.Context, ownerID string, in CreateInput) (A
 	if err != nil {
 		return App{}, fmt.Errorf("app: record deployment: %w", err)
 	}
+	if created.Image != PendingImage {
+		if err := q.MarkDeploymentApplied(ctx, dbgen.MarkDeploymentAppliedParams{
+			OwnerID: ownerID, ID: deploy.ID, RunAsUser: created.RunAsUser,
+		}); err != nil {
+			return App{}, fmt.Errorf("app: record deployment: %w", err)
+		}
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return App{}, fmt.Errorf("app: commit: %w", err)
@@ -931,6 +967,9 @@ func (s *Service) Deployments(
 			ReleaseStatus: row.ReleaseStatus,
 			ReleaseLog:    row.ReleaseLog,
 			Source:        row.AppSource,
+
+			CanRollback: row.AppliedAt.Valid && !row.ImagePrunedAt.Valid && row.Status != DeployFailed &&
+				row.Image != PendingImage && row.Image != row.AppImage,
 		}
 		if row.FinishedAt.Valid {
 			finished := row.FinishedAt.Time
@@ -1098,7 +1137,9 @@ func (s *Service) stillCurrent(ctx context.Context, ownerID string, id uuid.UUID
 func (s *Service) finishDeployment(
 	ctx context.Context, ownerID string, id uuid.UUID, a App, cause error,
 ) {
-	s.endDeployment(ctx, ownerID, id, cause)
+	if s.endDeployment(ctx, ownerID, id, cause) && cause != nil {
+		s.alertDeploy(alert.DeployFailed, ownerID, a.ID, a.Name, cause.Error())
+	}
 	if cause == nil && id != uuid.Nil {
 		go s.confirmRollout(ownerID, id, a)
 	}
@@ -1131,6 +1172,11 @@ func (s *Service) confirmRollout(ownerID string, id uuid.UUID, a App) {
 		// failing to answer once says nothing about that.
 		if st, err := s.orch.AppStatus(ctx, a.Ref()); err == nil {
 			if st.RolloutComplete {
+				// Here and not when the apply succeeded, which says only that
+				// the cluster accepted the new version.
+				if s.stillCurrentActive(ownerID, id) {
+					s.alertDeploy(alert.DeployRecovered, ownerID, a.ID, a.Name, "")
+				}
 				return
 			}
 			last = st
@@ -1186,6 +1232,11 @@ func (s *Service) failRollout(
 		s.log.Warn("deploy applied but never rolled out",
 			slog.String("owner", ownerID), slog.String("app", a.Name),
 			slog.String("detail", message))
+		// Without a single answer from the cluster there is nothing to tell
+		// anybody about the app.
+		if last.Phase != "" {
+			s.alertDeploy(alert.DeployFailed, ownerID, a.ID, a.Name, message)
+		}
 	}
 }
 
@@ -1194,11 +1245,14 @@ func (s *Service) failRollout(
 // Without this every row stays "running" for ever, and a history of finished
 // deployments reads as a list of things still in progress — which is what this
 // shipped as, because FinishDeployment existed and nothing called it.
+//
+// It reports whether the record was this deployment's to write, which it is not
+// once a newer one has taken over.
 func (s *Service) endDeployment(
 	ctx context.Context, ownerID string, id uuid.UUID, cause error,
-) {
+) bool {
 	if id == uuid.Nil {
-		return
+		return false
 	}
 	status, message := DeployActive, ""
 	if cause != nil {
@@ -1218,10 +1272,12 @@ func (s *Service) endDeployment(
 		// Matched nothing, because the row was retired while this deploy was
 		// working and the query declines to un-retire it. There is nothing to
 		// record: the newer deployment is the one anybody is looking at.
+		return false
 	case err != nil:
 		s.log.Warn("could not finish deployment record",
 			slog.String("error", err.Error()))
 	}
+	return true
 }
 
 // Scale changes the replica count and reapplies.
@@ -1264,7 +1320,7 @@ func (s *Service) Scale(ctx context.Context, ownerID, name string, replicas int3
 	if !s.deployInFlight(ctx, ownerID, a.ID) {
 		id = s.beginDeployment(ctx, ownerID, updated, fmt.Sprintf("scale:%d", replicas))
 	}
-	err = s.apply(ctx, s.q, updated)
+	err = s.applyDeployment(ctx, updated, id)
 	// Recorded whichever way it went. A deploy that failed and left no trace is
 	// one nobody can find afterwards.
 	s.finishDeployment(ctx, ownerID, id, updated, err)
@@ -1312,7 +1368,7 @@ func (s *Service) Redeploy(ctx context.Context, ownerID, name string) error {
 	// "no release ran" and "this predates the column" looking alike.
 	s.recordRelease(ctx, ownerID, id, ReleaseSkipped, "")
 
-	err = s.apply(ctx, s.q, a)
+	err = s.applyDeployment(ctx, a, id)
 	s.finishDeployment(ctx, ownerID, id, a, err)
 	return err
 }
@@ -1411,7 +1467,10 @@ func (s *Service) deployInBackground(
 			err = ErrSuperseded
 		}
 		if err == nil {
-			err = s.apply(ctx, s.q, built)
+			err = s.applyDeployment(ctx, built, deployID)
+		}
+		if err == nil {
+			s.recordDeployedCommit(ctx, ownerID, a, deployID)
 		}
 
 		// Left alone rather than finished. The row already says 'superseded'
@@ -1543,7 +1602,7 @@ func (s *Service) Delete(ctx context.Context, ownerID, name string) error {
 	if err := s.orch.DeleteNamespace(ctx, a.Namespace); err != nil {
 		return err
 	}
-	if err := s.q.DeleteApp(ctx, dbgen.DeleteAppParams{OwnerID: ownerID, ID: a.ID}); err != nil {
+	if err := s.deleteAppRow(ctx, a); err != nil {
 		return fmt.Errorf("app: delete: %w", err)
 	}
 
@@ -1578,6 +1637,9 @@ func toApp(row dbgen.App) App {
 		Command:         row.Command,
 		AutoDeploy:      row.AutoDeploy,
 		LastDeployedSHA: row.LastDeployedSha,
+		AttemptedSHA:    row.AttemptedSha,
+		AttemptCount:    row.AttemptCount,
+		SeenSHA:         row.PolledSha,
 		DeployKeyPublic: row.DeployKeyPublic,
 		ReleaseCommand:  row.ReleaseCommand,
 		Repo: Repo{

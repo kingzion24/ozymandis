@@ -83,6 +83,9 @@ type Build struct {
 	Message string
 	Log     string
 
+	// LogRemoved is a log that was there and is past keeping.
+	LogRemoved bool
+
 	StartedAt  time.Time
 	FinishedAt *time.Time
 }
@@ -139,6 +142,11 @@ func (s *Service) runBuild(
 		return "", err
 	}
 
+	egressNotes, err := s.checkBuildEgress(ctx, a, image)
+	if err != nil {
+		return "", err
+	}
+
 	row, err := s.q.CreateBuild(ctx, dbgen.CreateBuildParams{
 		OwnerID: ownerID, AppID: a.ID, DeploymentID: deployID,
 		RepoUrl: a.Repo.URL, RepoRef: a.Repo.Ref(),
@@ -175,6 +183,9 @@ func (s *Service) runBuild(
 		return "", fmt.Errorf("app: record build job: %w", err)
 	}
 
+	if egressNotes != "" {
+		req.Log(egressNotes)
+	}
 	result, buildErr := s.builder.Build(ctx, req)
 
 	status, message, pushed := BuildSucceeded, "", image
@@ -216,7 +227,7 @@ func (s *Service) runBuild(
 	// time, not just this once.
 	if result.RunAsUser > 0 {
 		if err := s.q.SetAppRunAsUser(ctx, dbgen.SetAppRunAsUserParams{
-			OwnerID: ownerID, ID: a.ID, RunAsUser: result.RunAsUser,
+			OwnerID: ownerID, ID: a.ID, RunAsUser: result.RunAsUser, DeploymentID: deployID,
 		}); err != nil {
 			s.log.Warn("record the image's user", "error", err)
 		}
@@ -255,6 +266,7 @@ func buildFrom(row dbgen.Build) Build {
 		finished := row.FinishedAt.Time
 		b.FinishedAt = &finished
 	}
+	b.LogRemoved = row.LogPrunedAt.Valid
 	return b
 }
 

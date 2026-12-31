@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -85,8 +86,18 @@ func TestEnsureNamespace(t *testing.T) {
 	if item.Type != corev1.LimitTypeContainer {
 		t.Errorf("limitrange type = %q, want Container", item.Type)
 	}
-	if got := item.Default.Cpu().String(); got != "100m" {
-		t.Errorf("default cpu = %q, want 100m", got)
+	// Four figures, not two used twice. A request is what the scheduler sets
+	// aside and a limit is the most a container may take: one number for both
+	// either starves an app at start or fills a small node with reservations.
+	for _, c := range []struct{ what, got, want string }{
+		{"default cpu limit", item.Default.Cpu().String(), "1"},
+		{"default memory limit", item.Default.Memory().String(), "512Mi"},
+		{"default cpu request", item.DefaultRequest.Cpu().String(), "50m"},
+		{"default memory request", item.DefaultRequest.Memory().String(), "128Mi"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want %q", c.what, c.got, c.want)
+		}
 	}
 	if got := item.Max.Memory().String(); got != "4Gi" {
 		t.Errorf("max memory = %q, want 4Gi", got)
@@ -691,9 +702,11 @@ func assertAppEgress(t *testing.T, p *networkingv1.NetworkPolicy) {
 				if peer.IPBlock.CIDR != "0.0.0.0/0" {
 					t.Errorf("internet egress CIDR = %q, want 0.0.0.0/0", peer.IPBlock.CIDR)
 				}
-				if len(peer.IPBlock.Except) != 2 {
-					t.Errorf("internet egress excepts %v, want the two cluster ranges",
-						peer.IPBlock.Except)
+				want := []string{"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16",
+					"172.16.0.0/12", "192.168.0.0/16"}
+				if !slices.Equal(peer.IPBlock.Except, want) {
+					t.Errorf("internet egress excepts %v, want every private range %v",
+						peer.IPBlock.Except, want)
 				}
 			}
 		}
@@ -703,6 +716,52 @@ func assertAppEgress(t *testing.T, p *networkingv1.NetworkPolicy) {
 	}
 	if !sawInternet {
 		t.Error("egress does not allow the internet — external APIs would break")
+	}
+}
+
+// An allowed address is a rule of its own, in both policies, and takes nothing
+// out of what is blocked. And with none, there is no such rule: one with no
+// peers would mean "anywhere".
+func TestAnAllowedAddressIsItsOwnRule(t *testing.T) {
+	policies := func(allow []netip.Prefix) []*networkingv1.NetworkPolicy {
+		o, client := testOrchestrator(t)
+		o.WithIngressNamespace("traefik").WithEgressAllow(allow)
+		app := policyFor(t, o, client, orchestrator.NamespaceSpec{Owner: "owner-1", Name: "ozymandis-demo"})
+		if err := o.ensureBuildNamespace(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		build, err := client.NetworkingV1().NetworkPolicies(BuildNamespace).
+			Get(context.Background(), buildNetworkPolicyName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []*networkingv1.NetworkPolicy{app, build}
+	}
+
+	without := policies(nil)
+	with := policies([]netip.Prefix{netip.MustParsePrefix("192.168.1.20/32")})
+	for i := range with {
+		for _, rule := range without[i].Spec.Egress {
+			if len(rule.To) == 0 {
+				t.Errorf("%s has an egress rule with no peers, which allows everything", without[i].Name)
+			}
+		}
+		if got, want := len(with[i].Spec.Egress), len(without[i].Spec.Egress)+1; got != want {
+			t.Fatalf("%s has %d egress rules, want %d", with[i].Name, got, want)
+		}
+		var found bool
+		for _, rule := range with[i].Spec.Egress {
+			b := rule.To[0].IPBlock
+			switch {
+			case b != nil && b.CIDR == "192.168.1.20/32":
+				found = true
+			case b != nil && len(b.Except) != 5:
+				t.Errorf("%s: allowing an address changed what is blocked: %v", with[i].Name, b.Except)
+			}
+		}
+		if !found {
+			t.Errorf("%s does not allow the address", with[i].Name)
+		}
 	}
 }
 

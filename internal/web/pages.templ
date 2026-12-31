@@ -610,6 +610,17 @@ templ deploymentRow(appName string, dep app.Deployment) {
 		<span class="shrink-0 text-right text-[12px] text-muted-foreground">
 			{ relativeTime(dep.StartedAt) } via { dep.Source }
 		</span>
+		if dep.CanRollback {
+			<form method="post" action={ templ.URL("/apps/" + appName + "/deployments/" + dep.ID.String() + "/rollback") }>
+				<button
+					class="btn btn-sm"
+					type="submit"
+					data-confirm={ rollbackWarning(dep) }
+					data-confirm-title={ "Roll " + appName + " back?" }
+					data-confirm-label="Roll back"
+				>Roll back to this</button>
+			</form>
+		}
 		@deployLogsButton(appName, dep)
 	</div>
 }
@@ -890,7 +901,8 @@ templ appSettings(d AppDetailData) {
 					<label class="label" for="health-path">Path</label>
 					<input class="control mono" id="health-path" name="health_path" value={ a.HealthPath } placeholder="/healthz"/>
 					<span class="hint">
-						An HTTP GET on this app's own port. Empty means no probe.
+						An HTTP GET on this app's own port. Empty means the app is ready
+						once something is listening on that port.
 					</span>
 				</div>
 				<label class="flex items-center gap-2 pb-6 text-[12.5px]">
@@ -940,24 +952,27 @@ templ appSettings(d AppDetailData) {
 			<form method="post" action={ templ.SafeURL("/apps/" + a.Name + "/resources") } class="flex flex-wrap items-end gap-4">
 				<div class="field w-[130px]">
 					<label class="label" for="cpu-request">CPU request</label>
-					<input class="control mono" id="cpu-request" name="cpu_request" value={ a.CPURequest } placeholder="100m"/>
+					<input class="control mono" id="cpu-request" name="cpu_request" value={ a.CPURequest } placeholder={ orchestrator.DefaultLimits.DefaultCPURequest }/>
 				</div>
 				<div class="field w-[130px]">
 					<label class="label" for="cpu-limit">CPU limit</label>
-					<input class="control mono" id="cpu-limit" name="cpu_limit" value={ a.CPULimit } placeholder="500m"/>
+					<input class="control mono" id="cpu-limit" name="cpu_limit" value={ a.CPULimit } placeholder={ orchestrator.DefaultLimits.DefaultCPU }/>
 				</div>
 				<div class="field w-[130px]">
 					<label class="label" for="memory-request">Memory request</label>
-					<input class="control mono" id="memory-request" name="memory_request" value={ a.MemoryRequest } placeholder="128Mi"/>
+					<input class="control mono" id="memory-request" name="memory_request" value={ a.MemoryRequest } placeholder={ orchestrator.DefaultLimits.DefaultMemoryRequest }/>
 				</div>
 				<div class="field w-[130px]">
 					<label class="label" for="memory-limit">Memory limit</label>
-					<input class="control mono" id="memory-limit" name="memory_limit" value={ a.MemoryLimit } placeholder="512Mi"/>
+					<input class="control mono" id="memory-limit" name="memory_limit" value={ a.MemoryLimit } placeholder={ orchestrator.DefaultLimits.DefaultMemory }/>
 				</div>
 				<button class="btn btn-primary mb-6" type="submit">Save</button>
 			</form>
 			<p class="text-[12px] text-muted-foreground">
-				Empty falls back to the namespace default, currently
+				A request is what is reserved for the app; a limit is the most it may use.
+				Empty falls back to the namespace default: a request of
+				{ orchestrator.DefaultLimits.DefaultCPURequest } CPU /
+				{ orchestrator.DefaultLimits.DefaultMemoryRequest } memory and a limit of
 				{ orchestrator.DefaultLimits.DefaultCPU } CPU /
 				{ orchestrator.DefaultLimits.DefaultMemory } memory, so no container
 				runs unbounded. A value above this install's ceiling of

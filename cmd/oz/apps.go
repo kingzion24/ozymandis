@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -35,6 +36,12 @@ func init() {
 		usage:   "releases [--app N] [--limit N]",
 		summary: "List recent deployments",
 		run:     runReleases,
+	})
+	register(&command{
+		name:    "rollback",
+		usage:   "rollback [--app N] [--watch] [DEPLOYMENT-ID]",
+		summary: "Put the previous version back, without building",
+		run:     runRollback,
 	})
 	register(&command{
 		name:    "config",
@@ -190,11 +197,17 @@ func runReleases(ctx context.Context, env *Env, args []string) error {
 	}
 
 	tw := tabwriter.NewWriter(env.Out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "WHEN\tSTATUS\tRELEASE\tSOURCE\tIMAGE")
+	fmt.Fprintln(tw, "WHEN\tSTATUS\tRELEASE\tSOURCE\tIMAGE\tROLL BACK TO")
 	for _, d := range deps {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
+		// The id is what `oz rollback` takes, so it is here only where it would
+		// be accepted.
+		target := ""
+		if d.CanRollback {
+			target = d.ID
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			d.StartedAt.Local().Format(time.RFC3339), d.Status,
-			releaseLabel(d), d.Source, d.Image)
+			releaseLabel(d), d.Source, d.Image, target)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -211,6 +224,36 @@ func runReleases(ctx context.Context, env *Env, args []string) error {
 		}
 	}
 	return nil
+}
+
+func runRollback(ctx context.Context, env *Env, args []string) error {
+	fs := flag.NewFlagSet("oz rollback", flag.ContinueOnError)
+	appFlag := fs.String("app", "", "the app (default: [name] in ozymandis.toml)")
+	watch := fs.Bool("watch", false, "wait for the version to start, and exit non-zero if it does not")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 1 {
+		return errors.New("oz: usage: oz rollback [--app NAME] [--watch] [DEPLOYMENT-ID]\n" +
+			"Flags come before the id. `oz releases` lists the ids.")
+	}
+	name, err := appName(*appFlag)
+	if err != nil {
+		return err
+	}
+
+	dep, err := env.Client.Rollback(ctx, name, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(env.Err, "Rolling %s back to %s on %s.\n", name, dep.Image, env.ContextName)
+	fmt.Fprintln(env.Err,
+		"Variables, storage and databases stay as they are now, and the release command does not run.")
+	if !*watch {
+		fmt.Fprintf(env.Err, "Watch it with `oz status --app %s` or run with --watch.\n", name)
+		return nil
+	}
+	return watchDeployment(ctx, env, name, dep)
 }
 
 // releaseLabel renders what the release did.

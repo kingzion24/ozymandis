@@ -280,3 +280,21 @@ func TestEveryVariableReadIsDocumented(t *testing.T) {
 		}
 	}
 }
+
+// Checked at startup, because a wrong entry otherwise shows up as an app that
+// times out, or as one team's apps reaching another's.
+func TestEgressAllow(t *testing.T) {
+	setEnv(t, map[string]string{"OZYMANDIS_EGRESS_ALLOW": "192.168.1.20, 172.16.4.0/24"})
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(c.EgressAllow) != 2 || c.EgressAllow[0].String() != "192.168.1.20/32" {
+		t.Fatalf("EgressAllow = %v", c.EgressAllow)
+	}
+
+	t.Setenv("OZYMANDIS_EGRESS_ALLOW", "10.0.0.0/8")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "10.42.0.0/16") {
+		t.Fatalf("an entry covering the cluster's own ranges: %v", err)
+	}
+}

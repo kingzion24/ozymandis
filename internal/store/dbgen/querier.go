@@ -16,6 +16,26 @@ type Querier interface {
 	// Appended rather than replaced, so a build streaming its output does not have
 	// to hold the whole log in memory to write any of it.
 	AppendBuildLog(ctx context.Context, arg AppendBuildLogParams) error
+	// Takes the right to deploy one commit, or returns no row.
+	//
+	// One statement, because GitHub can deliver a push twice at the same moment and
+	// every replica polls. The second to arrive waits for the first one's row, then
+	// finds the commit already claimed.
+	//
+	// Refused when the commit is live, or went live inside a newer one (a count of
+	// 0). Refused while a deploy of the app is running, and in the moments between a
+	// claim and the row that says so; a minute is far longer than that takes, and
+	// short enough to get past if the process died in between.
+	//
+	// Everything else is allowed to a webhook, since a person redelivering one is
+	// asking for another try. A poll asks every few minutes whatever happens, so it
+	// also waits after each failure and gives up after max_attempts. The wait is
+	// counted from the failure and not from the start of the try: a build can take
+	// longer than the wait does.
+	ClaimDeployAttempt(ctx context.Context, arg ClaimDeployAttemptParams) (App, error)
+	// A poll saw this commit. Succeeds for one caller only: every replica polls, and
+	// they all find the same new head.
+	ClaimSeenSHA(ctx context.Context, arg ClaimSeenSHAParams) (int64, error)
 	ClearClusterJoin(ctx context.Context) (int64, error)
 	ClearPlatformRegistry(ctx context.Context) error
 	// Forget every saved position in a project, so the next render lays it out
@@ -25,6 +45,7 @@ type Querier interface {
 	CountOwnersOfTeam(ctx context.Context, ownerID string) (int64, error)
 	CountSuperusers(ctx context.Context) (int64, error)
 	CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) (ApiToken, error)
+	CreateAlertDestination(ctx context.Context, arg CreateAlertDestinationParams) (AlertDestination, error)
 	CreateApp(ctx context.Context, arg CreateAppParams) (App, error)
 	CreateAppLink(ctx context.Context, arg CreateAppLinkParams) error
 	// Builds. Owner-scoped in the row rather than through the deployment, because
@@ -65,6 +86,7 @@ type Querier interface {
 	// Deleted by id, scoped by user and team so that holding an id from somewhere
 	// else is not enough to revoke somebody's credential.
 	DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) error
+	DeleteAlertDestination(ctx context.Context, arg DeleteAlertDestinationParams) (int64, error)
 	DeleteApp(ctx context.Context, arg DeleteAppParams) error
 	// Removes the destination.
 	//
@@ -110,6 +132,7 @@ type Querier interface {
 	//
 	// True for the nil id, for the reason given on SetBuiltImage.
 	DeploymentIsCurrent(ctx context.Context, arg DeploymentIsCurrentParams) (bool, error)
+	DropPendingImageDeletion(ctx context.Context, image string) error
 	// Written on a detached, bounded context at teardown.
 	//
 	// Scoped by owner as well as id: an audit row is not something a caller should
@@ -180,6 +203,7 @@ type Querier interface {
 	// be treated as valid by a caller that forgets to check. NULL means no expiry,
 	// which is the common case for a credential living in CI.
 	GetAPITokenByHash(ctx context.Context, tokenHash []byte) (GetAPITokenByHashRow, error)
+	GetAlertDestination(ctx context.Context, arg GetAlertDestinationParams) (AlertDestination, error)
 	GetApp(ctx context.Context, arg GetAppParams) (App, error)
 	GetAppByID(ctx context.Context, arg GetAppByIDParams) (App, error)
 	GetBackupDestination(ctx context.Context, ownerID string) (BackupDestination, error)
@@ -237,10 +261,20 @@ type Querier interface {
 	// and comparing in Go: a check the caller performs is one a caller can skip,
 	// and Kubernetes cannot shrink a claim afterwards to undo it.
 	GrowVolume(ctx context.Context, arg GrowVolumeParams) (int64, error)
+	// Stops a poll from trying a commit again, because somebody has just rolled back
+	// and the retry would undo that. One count past the limit, which is where
+	// StopDeployAttempts leaves it: a webhook redelivered on purpose still gets
+	// through, and so does the next commit.
+	HoldDeployAttempts(ctx context.Context, arg HoldDeployAttemptsParams) error
+	// Whether the app an image was built for is building another. Its result could
+	// turn out to be the same image under another name.
+	ImageHasBuildRunning(ctx context.Context, image string) (bool, error)
 	// The list a person prunes from. Scoped by both user and team: a token is a
 	// credential of one person acting as one team, and listing another person's is
 	// neither useful nor theirs to see.
 	ListAPITokens(ctx context.Context, arg ListAPITokensParams) ([]ApiToken, error)
+	ListAlertDestinations(ctx context.Context, ownerID string) ([]AlertDestination, error)
+	ListAlertDestinationsForEvent(ctx context.Context, arg ListAlertDestinationsForEventParams) ([]AlertDestination, error)
 	ListAppLinks(ctx context.Context, ownerID string) ([]ListAppLinksRow, error)
 	ListApps(ctx context.Context, ownerID string) ([]App, error)
 	ListAppsInProject(ctx context.Context, arg ListAppsInProjectParams) ([]App, error)
@@ -259,6 +293,9 @@ type Querier interface {
 	// whose secret verifies is acted on, which is why this returns them all.
 	ListAutoDeployApps(ctx context.Context) ([]App, error)
 	ListAutoDeployAppsForOwner(ctx context.Context, ownerID string) ([]App, error)
+	// Every destination on the install, for the startup check of what the network
+	// policy blocks. The address only: nothing here needs a credential.
+	ListBackupEndpoints(ctx context.Context) ([]string, error)
 	// Every policy an owner has, with the app it belongs to.
 	//
 	// Joined rather than returning app ids for the caller to look up one at a
@@ -278,6 +315,11 @@ type Querier interface {
 	ListDeployments(ctx context.Context, arg ListDeploymentsParams) ([]ListDeploymentsRow, error)
 	ListDomainsByApp(ctx context.Context, appID uuid.UUID) ([]Domain, error)
 	ListExecSessions(ctx context.Context, arg ListExecSessionsParams) ([]ListExecSessionsRow, error)
+	// Images nothing may remove: what any app runs or would run next, what a
+	// deployment has live or is working on, and what each app's last few versions
+	// were, so that they can be rolled back to. Not owner-scoped: one registry holds
+	// every team's images, and "in use" is a question about all of them.
+	ListKeptImages(ctx context.Context, keep int32) ([]string, error)
 	ListMembersOfTeam(ctx context.Context, ownerID string) ([]ListMembersOfTeamRow, error)
 	ListMembershipsForUser(ctx context.Context, userID uuid.UUID) ([]ListMembershipsForUserRow, error)
 	// The sessions that have not ended.
@@ -298,10 +340,16 @@ type Querier interface {
 	// Backed by the partial index on (owner_id) WHERE ended_at IS NULL.
 	ListOpenExecSessions(ctx context.Context, ownerID string) ([]ListOpenExecSessionsRow, error)
 	ListProjects(ctx context.Context, ownerID string) ([]ListProjectsRow, error)
+	// Images this install pushed and has not removed, kept or not. From the builds'
+	// own records and never from a listing of the registry, so an image that
+	// something else put there is not in it.
+	ListPushedImages(ctx context.Context) ([]string, error)
 	// Joined to apps so the activity feed can name the workload without a second
 	// round trip per row. The join is on app_id AND owner_id: joining on app_id
 	// alone would be correct today and wrong the moment more than one owner exists.
 	ListRecentDeployments(ctx context.Context, arg ListRecentDeploymentsParams) ([]ListRecentDeploymentsRow, error)
+	// Every repository on the install, for the same check.
+	ListRepoURLs(ctx context.Context) ([]string, error)
 	// Every build still claiming to run, oldest first. Not owner-scoped: this
 	// feeds the reconciler, which is the platform settling its own records rather
 	// than a team reading theirs.
@@ -324,7 +372,31 @@ type Querier interface {
 	// first serialises those pairs, so two concurrent demotions cannot both see
 	// two owners and both proceed.
 	LockTeam(ctx context.Context, id string) (Team, error)
+	// That the cluster accepted this deployment's image, whatever happened next.
+	// The only evidence that the image was ever live, so rollback goes by it.
+	MarkDeploymentApplied(ctx context.Context, arg MarkDeploymentAppliedParams) error
+	MarkImagePruned(ctx context.Context, image string) error
 	MoveAppsWithoutProject(ctx context.Context, arg MoveAppsWithoutProjectParams) (int64, error)
+	// What a rollback with no target goes back to: the last deployment that put a
+	// different image live. One marked failed was applied and never came up, so it is
+	// not a version anybody wants back.
+	PreviousDeployment(ctx context.Context, arg PreviousDeploymentParams) (Deployment, error)
+	// Removes the text of old build logs, a batch at a time, and keeps their rows. A
+	// log goes only when it is both old and not among its app's latest: an app nobody
+	// has touched for a year still shows how it was built. octet_length reads the
+	// size a stored value has without fetching the value.
+	PruneBuildLogs(ctx context.Context, arg PruneBuildLogsParams) (int64, error)
+	QueueAppImageDeletions(ctx context.Context, arg QueueAppImageDeletionsParams) error
+	// Records that something is failing, and returns a row when it should be said:
+	// it was not failing in this way before, or a day has passed since it was last
+	// said. One statement, so that two replicas noticing together say it once.
+	RecordAlertFailing(ctx context.Context, arg RecordAlertFailingParams) (AlertState, error)
+	// Records that it works again, and returns a row when that is news.
+	RecordAlertRecovered(ctx context.Context, arg RecordAlertRecoveredParams) (AlertState, error)
+	// A webhook saw this commit on the app's branch, whether or not it deployed it.
+	RecordSeenSHA(ctx context.Context, arg RecordSeenSHAParams) error
+	// Lets the next try through at once, when one was claimed and never started.
+	ReleaseDeployAttempt(ctx context.Context, arg ReleaseDeployAttemptParams) error
 	RenameProject(ctx context.Context, arg RenameProjectParams) (Project, error)
 	ReplaceAppLinks(ctx context.Context, arg ReplaceAppLinksParams) error
 	// Hostnames that may actually be routed to, and whether the platform issued
@@ -339,11 +411,22 @@ type Querier interface {
 	// 00002. A caller that had only the hostname would have to re-derive it from
 	// the current app domain, which is the derivation that column exists to avoid.
 	RoutableHostsForApp(ctx context.Context, appID uuid.UUID) ([]RoutableHostsForAppRow, error)
+	SetAlertDestinationError(ctx context.Context, arg SetAlertDestinationErrorParams) error
+	// Switching on forgets the last head seen and the last commit tried. They may be
+	// weeks old, and the next poll would deploy whatever has been pushed since, or
+	// retry something nobody is waiting for.
 	SetAppAutoDeploy(ctx context.Context, arg SetAppAutoDeployParams) (App, error)
 	SetAppCommand(ctx context.Context, arg SetAppCommandParams) (App, error)
 	SetAppDeployKey(ctx context.Context, arg SetAppDeployKeyParams) error
+	// Records the commit a deployment put live, from what its build reported and not
+	// from what a push announced: the build takes the head of the branch, which may
+	// have moved on.
+	//
+	// Written only while that deployment is current, for the reason SetBuiltImage
+	// gives. The attempt is settled either way. If a different commit was attempted,
+	// a newer one went out in its place, and a redelivery of it must not build again.
+	SetAppDeployedSHA(ctx context.Context, arg SetAppDeployedSHAParams) error
 	SetAppHealth(ctx context.Context, arg SetAppHealthParams) (App, error)
-	SetAppLastDeployedSHA(ctx context.Context, arg SetAppLastDeployedSHAParams) error
 	SetAppNetworking(ctx context.Context, arg SetAppNetworkingParams) (int64, error)
 	SetAppPosition(ctx context.Context, arg SetAppPositionParams) (int64, error)
 	SetAppProject(ctx context.Context, arg SetAppProjectParams) (int64, error)
@@ -354,7 +437,10 @@ type Querier interface {
 	// cleared field behaves identically whether it was never set or set and then
 	// cleared.
 	SetAppResources(ctx context.Context, arg SetAppResourcesParams) (App, error)
-	// Recorded by a build, which is the only thing that can discover it.
+	// The user the app's image runs as, found by the build that made the image or
+	// remembered on the deployment being gone back to. Guarded like SetBuiltImage,
+	// because the two describe one image: a build that finishes after a rollback
+	// would otherwise leave the older image running as the newer one's user.
 	SetAppRunAsUser(ctx context.Context, arg SetAppRunAsUserParams) error
 	// Both together, because they are one decision.
 	//
@@ -414,6 +500,9 @@ type Querier interface {
 	// Written BEFORE the stream opens, so a session that dies during attach has
 	// already been recorded. See 00025 for why the ordering is load-bearing.
 	StartExecSession(ctx context.Context, arg StartExecSessionParams) (ExecSession, error)
+	// Marks that polling has given up on a commit. One caller succeeds, once, so it
+	// is said once and not every five minutes for as long as the commit is there.
+	StopDeployAttempts(ctx context.Context, arg StopDeployAttemptsParams) (int64, error)
 	// Retires the deployments a new one replaces.
 	//
 	// Only rows that never reached a terminal state: a finished deployment already

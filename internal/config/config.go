@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 
 	"github.com/kingzion24/ozymandis/internal/account"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kingzion24/ozymandis/internal/egress"
 )
 
 var appDomainRE = regexp.MustCompile(
@@ -133,10 +136,14 @@ type Config struct {
 	// still reports them healthy.
 	//
 	// With it set, a namespace accepts traffic only from its own owner's
-	// namespaces and from the edge. Egress is untouched: an app legitimately
-	// calls the whole internet, and denying that by default produces timeouts
-	// rather than errors.
+	// namespaces and from the edge, and may open connections to those and to the
+	// internet but not to a private network. EgressAllow makes exceptions.
 	IngressNamespace string
+
+	// EgressAllow is the private addresses apps and builds may reach: a storage
+	// server or a Git host on the network beside this one, say. Empty is the
+	// default and means none.
+	EgressAllow []netip.Prefix
 
 	// BaseURL is the public URL the dashboard is reached at, such as
 	// https://ozymandis.example.com. It is what a sign-in link is built from, and
@@ -154,6 +161,9 @@ type Config struct {
 	// ResendAPIKey and ResendFrom select Resend's HTTP API instead of a relay.
 	ResendAPIKey string
 	ResendFrom   string
+
+	// PruneImages removes old images from the registry.
+	PruneImages bool
 
 	// SessionTTL is how long a signed-in browser stays signed in.
 	SessionTTL time.Duration
@@ -191,12 +201,16 @@ func Load() (Config, error) {
 		SMTPFrom:        env("OZYMANDIS_SMTP_FROM", ""),
 		ResendAPIKey:    env("OZYMANDIS_RESEND_API_KEY", ""),
 		ResendFrom:      env("OZYMANDIS_RESEND_FROM", ""),
+		PruneImages:     envBool("OZYMANDIS_PRUNE_IMAGES", false),
 		SessionTTL:      envDuration("OZYMANDIS_SESSION_TTL", 720*time.Hour),
 		ShutdownTimeout: envDuration("OZYMANDIS_SHUTDOWN_TIMEOUT", 15*time.Second),
 		Debug:           envBool("OZYMANDIS_DEBUG", false),
 	}
 
-	if err := c.validate(); err != nil {
+	var allowErr error
+	c.EgressAllow, allowErr = egress.ParseAllow(envList(egress.Setting))
+
+	if err := errors.Join(c.validate(), allowErr); err != nil {
 		return Config{}, err
 	}
 

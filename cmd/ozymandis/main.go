@@ -16,11 +16,13 @@ import (
 	"time"
 
 	"github.com/kingzion24/ozymandis/internal/account"
+	"github.com/kingzion24/ozymandis/internal/alert"
 	"github.com/kingzion24/ozymandis/internal/api"
 	"github.com/kingzion24/ozymandis/internal/app"
 	"github.com/kingzion24/ozymandis/internal/cluster"
 	"github.com/kingzion24/ozymandis/internal/config"
 	"github.com/kingzion24/ozymandis/internal/domain"
+	"github.com/kingzion24/ozymandis/internal/egress"
 	"github.com/kingzion24/ozymandis/internal/identity"
 	"github.com/kingzion24/ozymandis/internal/notify"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
@@ -81,16 +83,16 @@ func run() error {
 	// provider resolves against — one that signed a cookie the other did not
 	// know about would be a sign-in that never takes.
 	var accounts *account.Service
-	var mailer notify.Mailer
+
+	// Built before serving starts so that a relay which could never work stops
+	// startup, rather than surfacing with the first message that is not sent.
+	// Whether or not there are accounts: alerts use it too.
+	mailer, err := newMailer(cfg, log)
+	if err != nil {
+		return err
+	}
 	if cfg.AccountsEnabled() {
 		accounts = account.NewService(pool, log)
-
-		// Built before serving starts so that a relay which could never work
-		// stops startup, rather than surfacing at the first sign-in attempt
-		// where it reads to an operator as sign-in being broken.
-		if mailer, err = newMailer(cfg, log); err != nil {
-			return err
-		}
 
 		// The one account that exists before anybody creates one.
 		//
@@ -135,7 +137,18 @@ func run() error {
 		}
 	}
 
+	// Off without a key: where an alert goes is a credential, and it could not be
+	// sealed. An interface holding a nil pointer is not nil, hence the two steps.
+	var alerts *alert.Service
+	var alerter app.Alerter
+	if keeper.Configured() {
+		alerts = alert.New(pool, keeper, mailer, cfg.BaseURL, log)
+		alerter = alerts
+	}
+
 	apps := app.NewService(pool, orch, log, app.Options{
+		Alerter:         alerter,
+		PruneImages:     cfg.PruneImages,
 		Builder:         builder,
 		Images:          images,
 		AppDomain:       cfg.AppDomain,
@@ -146,7 +159,25 @@ func run() error {
 		// and an install that cannot make one says so rather than failing in a
 		// way that looks like the domain being wrong.
 		Resolver: domain.NetResolver{},
+		Egress:   egress.Checker{Allow: cfg.EgressAllow},
+		Isolated: cfg.IngressNamespace != "",
 	})
+
+	if len(cfg.EgressAllow) > 0 {
+		log.Info("apps and builds may reach these private addresses",
+			slog.Any(egress.Setting, cfg.EgressAllow))
+	}
+	// In the background: it looks names up, and a DNS server that does not
+	// answer must not hold up the dashboard.
+	go func() {
+		var host string
+		if keeper.Configured() {
+			if set, err := registry.New(pool, keeper, log).Settings(ctx); err == nil {
+				host = set.Host
+			}
+		}
+		apps.WarnBlockedEgress(ctx, host)
+	}()
 
 	if cfg.AppDomain != "" {
 		log.Info("per-app hostnames enabled",
@@ -215,6 +246,11 @@ func run() error {
 		// readable.
 		opts.Pushes = apps
 
+		if alerts != nil {
+			opts.Alerts = alerts
+		}
+		opts.MailTransport = cfg.MailTransport()
+
 		// Backups, and the same reason a fourth time with more at stake: the
 		// destination holds both a storage credential and the password that
 		// encrypts every snapshot. An install that cannot seal those would be
@@ -258,6 +294,10 @@ func run() error {
 		return err
 	}
 
+	if alerts != nil {
+		go alerts.Run(ctx)
+	}
+
 	// Settles builds whose process went away — a restart mid-build, or a
 	// replica that stopped. Level-triggered against the Job rather than driven
 	// by anything this process remembers, so it is correct after a restart and
@@ -268,6 +308,9 @@ func run() error {
 	// primary path and this is the fallback; an install with a working hook
 	// simply finds nothing new on every pass.
 	go apps.RunPoller(ctx)
+
+	// Old build logs, expired sessions and expired tokens, once a day.
+	go apps.RunRetention(ctx)
 
 	return serve(ctx, cfg, handler, log)
 }
@@ -389,6 +432,7 @@ func newOrchestrator(
 		InCluster:        cfg.KubeInCluster,
 		Kubeconfig:       cfg.Kubeconfig,
 		IngressNamespace: cfg.IngressNamespace,
+		EgressAllow:      cfg.EgressAllow,
 	}, log)
 	if err != nil {
 		// No usable cluster configuration at all. Everything that needs a

@@ -59,6 +59,11 @@ const (
 	// repositories that need it.
 	packImage = "paketobuildpacks/builder-jammy-base:0.4.684"
 
+	// runImage is what a buildpack build's result is based on. The builder names
+	// one itself, by :latest; pinned for the reason everything here is. In full,
+	// because the lifecycle finds it on disk by this name — see runImageStep.
+	runImage = "index.docker.io/paketobuildpacks/run-jammy-base:0.1.323"
+
 	// pushImage ships the finished image to the registry. It is the one build
 	// image that runs with the push credential, and it runs no repository code
 	// — it only copies an artifact the earlier steps produced — so it is the
@@ -214,7 +219,7 @@ const buildNetworkPolicyName = "ozymandis-build-isolation"
 //   - no ingress at all. Nothing legitimately connects *to* a build; leaving
 //     the rule list empty under an Ingress policy type denies all inbound.
 //
-//   - egress to DNS and the internet, with the cluster ranges carved out. A
+//   - egress to DNS and the internet, with every private range carved out. A
 //     build must reach the git host and the base-image registry, which are
 //     ordinary internet, and it never needs another tenant's pod.
 //
@@ -258,6 +263,7 @@ func (o *Orchestrator) buildEgressRules() []*networkingv1ac.NetworkPolicyEgressR
 	rules := []*networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration{
 		dnsEgressRule(), internetEgressRule(),
 	}
+	rules = append(rules, o.allowedEgressRules()...)
 	if o.ingressNamespace != "" {
 		rules = append(rules, networkingv1ac.NetworkPolicyEgressRule().
 			WithTo(networkingv1ac.NetworkPolicyPeer().
@@ -457,7 +463,7 @@ func (o *Orchestrator) streamBuildLog(
 ) orchestrator.BuildResult {
 	var result orchestrator.BuildResult
 
-	for _, c := range []string{fenceContainer, cloneContainer, dockerfileContainer, buildpackContainer, pushContainer} {
+	for _, c := range []string{fenceContainer, cloneContainer, dockerfileContainer, runImageContainer, buildpackContainer, pushContainer} {
 		stream, err := o.openContainerLog(ctx, pod, c)
 		if err != nil {
 			// Genuinely nothing to read: the pod finished without reaching

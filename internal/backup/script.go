@@ -126,6 +126,29 @@ if ! restic cat config >/dev/null 2>&1; then
 fi
 `
 
+// databaseWait is how long a script waits for the database, in seconds.
+const databaseWait = 120
+
+// waitForDatabase waits until the database accepts a connection.
+//
+// A NetworkPolicy lets this pod reach the database by its address, and the
+// policy controller learns that address some time after the pod has started.
+// Until then the connection is refused exactly as though Postgres were down.
+// A restore on a busy K3s node failed this way while the database ran untouched
+// beside it.
+func waitForDatabase(t Target) string {
+	return fmt.Sprintf(`
+start=$(date +%%s)
+until pg_isready -q -h %[1]s -p %[2]d; do
+  if [ $(( $(date +%%s) - start )) -ge %[3]d ]; then
+    echo "The database at" %[1]s "did not accept a connection within %[3]d seconds" >&2
+    exit 1
+  fi
+  sleep 1
+done
+`, shellQuote(t.Service), t.Port, databaseWait)
+}
+
 // BackupScript is the shell a backup task runs.
 //
 // One script per target rather than one that loops. A database and a volume
@@ -147,7 +170,7 @@ func BackupScript(p Policy, t Target) string {
 		// The pipe is the point: nothing is written to disk in between, so a
 		// backup of a database larger than the pod's ephemeral storage still
 		// works. Postgres's own exit status is preserved by pipefail below.
-		capture = fmt.Sprintf(`
+		capture = waitForDatabase(t) + fmt.Sprintf(`
 echo "Dumping %s from %s"
 pg_dump --clean --if-exists --no-owner --no-privileges \
   -h %s -p %d -U "$PGUSER" -d "$PGDATABASE" \
@@ -214,7 +237,7 @@ func RestoreScript(t Target, snapshot string) string {
 		// for a dump that begins by dropping every table is a database with
 		// nothing in it. In one transaction a restore that fails leaves the
 		// database exactly as it was.
-		return requireRepository + `
+		return requireRepository + waitForDatabase(t) + `
 set -o pipefail
 
 echo "Restoring ` + shellQuote(t.Name) + ` from snapshot ` + id + `"

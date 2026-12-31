@@ -35,6 +35,7 @@ type Apps interface {
 	Create(ctx context.Context, ownerID string, in app.CreateInput) (app.App, error)
 	Scale(ctx context.Context, ownerID, name string, replicas int32) (app.App, error)
 	Redeploy(ctx context.Context, ownerID, name string) error
+	Rollback(ctx context.Context, ownerID, name string, target uuid.UUID) (app.Deployment, error)
 	Delete(ctx context.Context, ownerID, name string) error
 	Deployments(ctx context.Context, ownerID string, appID uuid.UUID, limit int32) ([]app.Deployment, error)
 
@@ -259,6 +260,10 @@ type Options struct {
 	// database wants.
 	DatabasePing func(context.Context) error
 
+	// Alerts tells a team that a deploy or a backup failed. Nil leaves its page
+	// off, which is right without a secret key: the addresses are credentials.
+	Alerts Alerts
+
 	// Mailer delivers sign-in links. Defaults to the logging transport, which
 	// is the break-glass path when mail breaks after accounts are switched on.
 	Mailer notify.Mailer
@@ -331,6 +336,9 @@ type Server struct {
 
 	// backups schedules and restores. Nil leaves the backup surface off.
 	backups Backups
+
+	// alerts is where failures are reported to. Nil leaves the page off.
+	alerts Alerts
 
 	accounts      Accounts
 	dbPing        func(context.Context) error
@@ -405,6 +413,7 @@ func New(opts Options) (*Server, error) {
 		pushes:        opts.Pushes,
 		logs:          opts.Logs,
 		backups:       opts.Backups,
+		alerts:        opts.Alerts,
 		accounts:      opts.Accounts,
 		dbPing:        opts.DatabasePing,
 		mailer:        opts.Mailer,
@@ -544,6 +553,7 @@ func (s *Server) Handler() http.Handler {
 
 			r.Post("/apps/{name}/scale", s.appScale)
 			r.Post("/apps/{name}/redeploy", s.appRedeploy)
+			r.Post("/apps/{name}/deployments/{id}/rollback", s.appRollback)
 
 			r.Get("/deployments", s.activity)
 
@@ -650,6 +660,14 @@ func (s *Server) Handler() http.Handler {
 				r.Post("/apps/{name}/backups/run", s.backupNow)
 				r.Post("/apps/{name}/backups/snapshots", s.backupSnapshots)
 				r.Post("/apps/{name}/backups/restore", s.backupRestore)
+			}
+
+			// One team's own destinations, so its admins manage them.
+			if s.alerts != nil {
+				r.Get("/settings/alerts", s.alertsPage)
+				r.Post("/settings/alerts", s.alertAdd)
+				r.Post("/settings/alerts/{id}/test", s.alertTest)
+				r.Post("/settings/alerts/{id}/delete", s.alertDelete)
 			}
 
 			r.Post("/apps/{name}/storage", s.storageAttach)
@@ -1045,6 +1063,25 @@ func (s *Server) appRedeploy(w http.ResponseWriter, r *http.Request) {
 			// page somebody expected, with the workload unchanged and nothing
 			// on screen to say so — which is how a broken deploy goes unnoticed.
 			s.log.Error("redeploy", slog.String("app", name), slog.String("error", err.Error()))
+			s.appActionFailed(w, r, name, "", err)
+			return
+		}
+	}
+	http.Redirect(w, r, "/apps/"+name, http.StatusSeeOther)
+}
+
+func (s *Server) appRollback(w http.ResponseWriter, r *http.Request) {
+	owner := identity.MustFromContext(r.Context())
+	name := chi.URLParam(r, "name")
+
+	target, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if s.apps != nil {
+		if _, err := s.apps.Rollback(r.Context(), owner.ID, name, target); err != nil {
+			s.log.Error("roll back", slog.String("app", name), slog.String("error", err.Error()))
 			s.appActionFailed(w, r, name, "", err)
 			return
 		}

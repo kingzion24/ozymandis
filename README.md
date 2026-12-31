@@ -44,6 +44,7 @@ nothing you build here is locked in.
 | Builds run as an isolated Job, with the log kept | ✅ |
 | A built-in registry for the images those builds produce | ✅ |
 | Scale, redeploy, delete | ✅ |
+| Roll back to a version that was live, without building it again | ✅ |
 | Liveness and readiness probes | ✅ |
 | Deployment history, with a build log per deployment, in the dashboard and the API | ✅ |
 | A release command, run against the new image before traffic shifts | ✅ |
@@ -233,8 +234,10 @@ without digging through logs.
 | `OZYMANDIS_SUPERUSER_PASSWORD` | *(generated)* | Used once, to create the administrator. Unset, the first start generates one and logs it |
 | `OZYMANDIS_APP_DOMAIN` | — | Apps get `<name>.<this>`. Point `*.<this>` at the cluster |
 | `OZYMANDIS_CERT_RESOLVER` | `letsencrypt` | Name of an ACME resolver **the ingress controller already has**. Wrong name = the controller's own certificate, silently. Empty = plain HTTP |
+| `OZYMANDIS_EGRESS_ALLOW` | — | Private addresses apps and builds may reach, such as `192.168.1.20` or `192.168.1.0/24`. Without it they reach only the internet and their own team's apps |
+| `OZYMANDIS_PRUNE_IMAGES` | `false` | Remove old images of your apps from the registry, once a day. Off, the log says what would go |
 | `OZYMANDIS_BASE_URL` | — | Public URL the dashboard is reached at. Optional; sign-in no longer depends on it |
-| `OZYMANDIS_SMTP_ADDR` / `OZYMANDIS_RESEND_API_KEY` | — | Mail transport, for whatever the install sends. Sign-in sends nothing |
+| `OZYMANDIS_SMTP_ADDR` / `OZYMANDIS_RESEND_API_KEY` | — | Mail transport, for alerts sent by email. Sign-in sends nothing |
 | `OZYMANDIS_DEBUG` | `false` | Verbose logging |
 
 The full list, with the reasoning behind each, is in
@@ -413,6 +416,8 @@ cached in a column that can go stale.
 ```bash
 make assets     # templ codegen + Tailwind
 make check      # vet + tests
+make e2e        # a real install in containers, 5 to 10 minutes. Needs Docker and k3d
+make e2e-full   # the same with builds, private repositories and backups
 make build
 make dev        # rebuild and run
 ```

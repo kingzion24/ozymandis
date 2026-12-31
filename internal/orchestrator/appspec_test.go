@@ -387,17 +387,17 @@ func TestEffectiveLimitsFollowARequestAboveTheDefault(t *testing.T) {
 			AppSpec{CPURequest: "50m", MemoryRequest: "64Mi"}, "", "",
 		},
 		"request equal to the default": {
-			AppSpec{CPURequest: "100m", MemoryRequest: "128Mi"}, "", "",
+			AppSpec{CPURequest: "1", MemoryRequest: "512Mi"}, "", "",
 		},
 		"memory request above the default": {
-			AppSpec{MemoryRequest: "512Mi"}, "", "512Mi",
+			AppSpec{MemoryRequest: "1Gi"}, "", "1Gi",
 		},
 		"cpu request above the default": {
-			AppSpec{CPURequest: "250m"}, "250m", "",
+			AppSpec{CPURequest: "1500m"}, "1500m", "",
 		},
 		"an explicit limit is left alone": {
-			AppSpec{CPURequest: "250m", CPULimit: "1", MemoryRequest: "512Mi", MemoryLimit: "1Gi"},
-			"1", "1Gi",
+			AppSpec{CPURequest: "1500m", CPULimit: "2", MemoryRequest: "1Gi", MemoryLimit: "2Gi"},
+			"2", "2Gi",
 		},
 		"a limit with no request is left alone": {
 			AppSpec{MemoryLimit: "64Mi"}, "", "64Mi",

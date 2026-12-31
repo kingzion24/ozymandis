@@ -65,7 +65,7 @@ order, and the order is not incidental:
 7. **Assemble the app service** with whatever optional capabilities this
    install actually has (below).
 8. **Ensure the owner row** exists.
-9. **Mount** the router (§2), start two background loops (§4.5), serve.
+9. **Mount** the router (§2), start the background loops (§4.5), serve.
 
 ### Capability gating
 
@@ -76,7 +76,8 @@ facts decide almost everything:
 |---|---|
 | `OZYMANDIS_SECRET_KEY` is set | image registry, builds, add-node, stack templates, deploy-on-push, backups |
 | orchestrator implements `orchestrator.Builder` | building from a Git repository |
-| orchestrator implements `orchestrator.Runner` | release commands, backups, push polling |
+| orchestrator implements `orchestrator.Runner` | release commands, backups |
+| orchestrator implements `orchestrator.RemoteReader` | push polling |
 | orchestrator implements `NodeManager` | cordon / drain / remove node |
 | orchestrator implements `HTTPLogger` | per-request HTTP logs |
 
@@ -130,8 +131,8 @@ Member (read)                        Admin (write)
   GET  /apps                           DELETE /apps/{name}
   GET  /apps/{name}                    POST   /apps/{name}/deploy
   GET  /apps/{name}/status             POST   /apps/{name}/scale
-  GET  /apps/{name}/deployments        PUT    /apps/{name}/config
-  GET  .../deployments/{id}/build      
+  GET  /apps/{name}/deployments        POST   /apps/{name}/rollback
+  GET  .../deployments/{id}/build      PUT    /apps/{name}/config
   GET  /apps/{name}/secrets  (keys)    PUT    /apps/{name}/secrets
   GET  /apps/{name}/config             DELETE /apps/{name}/secrets/{key}
   GET  /apps/{name}/domains            POST   /apps/{name}/domains
@@ -176,7 +177,7 @@ stated goal of being readable in an afternoon.
 ```
 oz auth       oz apps      oz status    oz scale     oz releases
 oz config     oz deploy    oz secrets   oz logs      oz domains
-oz console    oz exec
+oz console    oz exec      oz rollback
 ```
 
 An `Env` carrying the resolved context and client is built once in `main`, so the
@@ -313,12 +314,25 @@ a build OR a release command ────► deployInBackground           (gorou
                                       ├─ runRelease     ──► §4.4   ◄── veto
                                       ├─ apply
                                       └─ endDeployment
+
+Rollback ─► an earlier image ───► apply ──► endDeployment      (synchronous)
 ```
 
 The release condition on that third branch is not an optimisation. Without it an
 image-sourced app's release command would never run at all — the synchronous
 branch applies directly, and the release hook lives in `deployInBackground`. An
 image app with migrations is an ordinary thing to have.
+
+**A rollback is a new deployment of an image that was live before**
+(`internal/app/rollback.go`). What was live is `deployments.applied_at`, written
+when an apply succeeds, because the status does not say: a deployment replaced
+during its build is `superseded` like one that served for a month, and its row
+names the image it was going to replace. The image's user is on the deployment for
+the same reason, since `apps.run_as_user` describes the newest build.
+
+It leaves `last_deployed_sha` alone. Polling compares that with the head of the
+branch, and a rollback that changed it would be undone by the next poll. A commit
+whose build it overtook is not retried by polling either.
 
 **The goroutine's context is detached from the request's**
 (`context.WithoutCancel`, capped at a 40-minute `deployTimeout`). A build
@@ -360,9 +374,9 @@ starts taking requests.
   cluster refused what was produced, and this means both worked and **the app
   itself said do not ship this.**
 
-### 4.5 The two background loops
+### 4.5 The background loops
 
-Started in `run()`, both level-triggered against the cluster rather than driven
+Started in `run()`. The first two are level-triggered against the cluster rather than driven
 by anything the process remembers — which is what makes them correct after a
 restart and correct with several replicas running at once.
 
@@ -385,14 +399,52 @@ Three details carry the correctness:
   the difference between a useless status and a usable one.
 
 **`RunPoller`** — every five minutes, checks auto-deploy repositories for new
-commits. This is the fallback for installs GitHub cannot reach; an install with a
-working webhook simply finds nothing new on every pass. **One Job per pass, not
-one per app**: a single `git ls-remote` across every repository, printing one line
-each. A pod per app per five minutes would be twelve pods an hour for one app and
-rather a lot for twenty, on a cluster whose whole selling point is that it fits on
+commits. This is the fallback for installs GitHub cannot reach. **One Job per pass,
+not one per app**: `RemoteHeads` runs a `git ls-remote` for every repository of every
+team in a single pod, a few at a time with a limit on each, and prints one line per
+repository. A pod per app per five minutes would be twelve pods an hour for one app
+and rather a lot for twenty, on a cluster whose whole selling point is that it fits on
 a small machine. The control plane does not run `git` itself and has no business
 gaining a git binary — and the deploy key a private repository needs already has a
 path into a build pod.
+
+It deploys a head that is *new*, not one that differs from what is live.
+`apps.polled_sha` is the last head seen, by a poll or by a webhook, and
+`last_deployed_sha` is a separate fact: a webhook may have seen a commit and declined
+it for touching nothing in the app's directory. An empty `polled_sha` means "take
+note and deploy nothing", which is what keeps an upgrade, or switching deploy-on-push
+back on, from deploying anything by itself. Every replica polls, and the update that
+records a new head succeeds for only one of them.
+
+**`RunRetention`** — daily, removes what nobody will look at again: the text of build
+logs that are over 30 days old and not among their app's last 10, and sessions and API
+tokens that have expired. A build keeps its row, so the history still has the commit
+and the result, and `log_pruned_at` tells a removed log from one that was always empty.
+Deployments and the record of who opened a shell are kept. An advisory lock leaves the
+work to one replica.
+
+It also removes old images from the registry, or with `OZYMANDIS_PRUNE_IMAGES` off says
+which it would. Candidates come from this install's own build records and never from a
+listing of the registry, since the account may be shared. A registry deletes by digest,
+which takes every tag of that image along, so an image goes only if nothing that is
+kept has its digest. What is kept is read again just before each delete, under a lock
+that a rollback takes too: it finds the image either there and now wanted, or recorded
+as gone in `image_pruned_at`. Deleting an app leaves its images in
+`pending_image_deletions`, because the rows that named them go with it.
+
+One more thing hangs off the reconciler, every quarter of an hour: **`CheckBackups`**
+asks the cluster how each scheduled backup has gone. A backup that never started has
+nobody to report it, so somebody has to go and look. A cluster that does not answer
+is again no evidence, and says nothing.
+
+**Alerts** (`internal/alert`) are raised by whatever noticed: the end of a deploy, the
+rollout watch, the reconciler. `Raise` puts the event on a bounded queue and returns.
+It has no error to return, because a deploy must neither wait for a mail server nor
+fail over one. One goroutine then decides whether an event is news, with a single
+statement against `alert_state`, so a restart or a second replica does not say it
+again; a few others deliver. A webhook's address is typed by a person and fetched from
+inside the network, so the address is checked **when connecting**, after the name is
+resolved: a check at save time alone is one a DNS record can walk around.
 
 ### 4.6 Deploy on push
 
@@ -410,9 +462,24 @@ GitHub ──POST /webhooks/…──► VerifySignature ──► ParsePush ─
 - **The payload's `repository` field decides nothing.** Anybody can POST a body
   naming any repository; the signature is what proves which app a delivery is for.
   The field is read for logging and for a candidate lookup, and for nothing else.
-- `LastDeployedSHA` deduplicates. GitHub redelivers on its own schedule and a
-  person can replay a delivery, so "have I already built this" must be answerable
-  from state rather than from trusting the sender not to repeat itself.
+- **Which commit is live and which was last tried are two facts.**
+  `last_deployed_sha` is written after a successful apply, from the commit the build
+  reported: the build takes the head of the branch, which may be newer than the push
+  said. `attempted_sha` is what a push or a poll last claimed. Kept as one, a build
+  that failed for a passing reason was recorded as done and never tried again.
+- A deploy starts only for the caller that wins `ClaimDeployAttempt`, one `UPDATE`
+  that returns a row or does not. GitHub can deliver the same push twice at once and
+  every replica polls, so asking first and writing afterwards would let both through.
+
+  | The commit | Webhook | Poll |
+  |---|---|---|
+  | is live, or went out inside a newer one | no | no |
+  | is being deployed | no | no |
+  | was tried and failed | yes | after 5 minutes, then 30, then no more |
+  | was never tried | yes | only if it is a new head (§4.5) |
+
+  A redelivered webhook is a person asking for another try. A poll has nobody behind
+  it, and without a limit would build a commit that cannot compile every five minutes.
 - `commits` is a **pointer** to a slice, because absent and empty are different
   and the difference decides whether a monorepo app with a `subdir` builds.
 
@@ -478,12 +545,13 @@ Jobs this code creates, from images named as constants, and no tenant workload i
 ever scheduled into it.* A build executes whatever a repository's Dockerfile says
 to execute, so the account it runs under is the blast radius.
 
-Three **init containers**, sharing one workspace volume, run in order:
+**Init containers**, sharing one workspace volume, run in order:
 
 | Step | Image (pinned) | Does |
 |---|---|---|
 | `clone` | `alpine/git:2.47.2` | checkout; prints `ozymandis-commit:` and `ozymandis-uid:` markers |
 | `dockerfile` | `moby/buildkit:v0.19.0-rootless` | builds a Dockerfile if there is one; touches a marker file on success |
+| `run-image` | `quay.io/skopeo/stable:v1.16.1` | fetches the image a buildpack build is based on, which the next step can only read from disk |
 | `buildpack` | `paketobuildpacks/builder-jammy-base` | reads the marker; does nothing if the Dockerfile step already pushed |
 
 Init containers rather than ordinary ones because **Kubernetes has no conditional
@@ -767,6 +835,7 @@ design:
 | Named ACME resolver does not exist | **undetectable here** — verify the served issuer | see §6 |
 | Host wants a certificate, no resolver | refused at validation | the downgrade would be invisible |
 | Unauthenticated request | uniform rejection, no reason given | which credential was missing is information about what would have worked |
+| An alert cannot be delivered | three tries, then the error on its settings page | the deploy it is about is already over, and must not have waited |
 | A deploy is waited on | `rollout_complete`, never `ready >= desired` | during a rolling update the OLD replica satisfies ready on its own, so waiting on it reports success while the previous image is still answering |
 | A secret is changed | the pods that read it roll | `envFrom` names a Secret rather than carrying it, so nothing else would change the pod template — and a credential live in the store but absent from the process reports no error at all |
 | A dependency an app needs is down | readiness fails, pod leaves the Service, no restart | liveness would restart a process that is fine; the outage is elsewhere |

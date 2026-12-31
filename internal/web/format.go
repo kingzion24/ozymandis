@@ -645,3 +645,12 @@ func lastExitLine(p orchestrator.PodInfo) string {
 	}
 	return fmt.Sprintf("Last restart: %s (exit %d)%s.", p.LastExitReason, p.LastExitCode, when)
 }
+
+// rollbackWarning names what a rollback puts back and, since the button does not
+// say it, what it leaves alone. A database migrated for the newer version is the
+// usual reason a rollback does not work.
+func rollbackWarning(d app.Deployment) string {
+	return "This puts " + d.Image + " back, which was live " + relativeTime(d.StartedAt) +
+		". Variables, storage and databases stay as they are now, and the release " +
+		"command does not run."
+}

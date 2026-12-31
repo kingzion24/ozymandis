@@ -27,11 +27,15 @@ CLI_BIN="${INSTALL_DIR}/oz"
 # directory, because that directory is removed before the health check and the
 # CLI is installed after it.
 CLI_STAGED="${INSTALL_DIR}/oz.staged"
+# Where this script keeps a copy of itself, for ozymandis-deploy to run.
+LIB_DIR="/usr/local/lib/ozymandis"
 ENV_FILE="/etc/ozymandis/ozymandis.env"
 # Database dumps taken before each upgrade. Root-only: a dump holds every
 # sealed secret and every password hash.
 BACKUP_DIR="/var/lib/ozymandis/backups"
 BACKUPS_KEPT=3
+BACKUP_ENV="/etc/ozymandis/backup.env"
+UNIT_DIR="/etc/systemd/system"
 
 VERSION=""
 
@@ -125,6 +129,48 @@ backup_database() {
 	ls -1t "$BACKUP_DIR"/pre-*.sql.gz 2>/dev/null \
 		| tail -n +$((BACKUPS_KEPT + 1)) \
 		| while IFS= read -r old; do rm -f "$old"; done
+}
+
+# install_backup_files brings the control plane's backup script and its timer up
+# to date, and enables nothing: turning backups on is the operator's decision,
+# made by writing backup.env and enabling the timer.
+#
+# Optional: a release from before they existed carries none.
+install_backup_files() {
+	for f in ozymandis-backup ozymandis-backup.service ozymandis-backup.timer; do
+		[ -f "${TMPDIR_USED}/$f" ] || return 0
+	done
+	install -m 0755 "${TMPDIR_USED}/ozymandis-backup" "${INSTALL_DIR}/ozymandis-backup"
+	install -m 0644 "${TMPDIR_USED}/ozymandis-backup.service" "${UNIT_DIR}/ozymandis-backup.service"
+	install -m 0644 "${TMPDIR_USED}/ozymandis-backup.timer" "${UNIT_DIR}/ozymandis-backup.timer"
+	systemctl daemon-reload
+}
+
+# install_upgrader keeps the release's own copy of this script on the server, so
+# an automated deploy runs a file that arrived with a checksum instead of
+# whatever a URL returns at the time.
+#
+# Moved into place rather than written over: a shell reads a script as it goes,
+# and this may be the very file being run.
+install_upgrader() {
+	[ -f "${TMPDIR_USED}/upgrade.sh" ] || return 0
+	mkdir -p "$LIB_DIR"
+	install -m 0755 "${TMPDIR_USED}/upgrade.sh" "${LIB_DIR}/upgrade.sh.new"
+	mv -f "${LIB_DIR}/upgrade.sh.new" "${LIB_DIR}/upgrade.sh"
+}
+
+# store_backup also puts the pre-upgrade state in storage off this machine, when
+# that is set up. The dump above is on the disk the upgrade is running on.
+#
+# Bounded and never fatal: storage that does not answer must not hold up an
+# upgrade that may be the fix for something.
+store_backup() {
+	[ -f "$BACKUP_ENV" ] && [ -x "${INSTALL_DIR}/ozymandis-backup" ] || return 0
+	step "Storing a backup off this server"
+	if timeout 600 "${INSTALL_DIR}/ozymandis-backup" run --tag pre-upgrade; then
+		return 0
+	fi
+	warn "the off-server backup failed — continuing with the local one"
 }
 
 require_installed() {
@@ -245,6 +291,9 @@ main() {
 
 	fetch
 	backup_database
+	install_backup_files
+	install_upgrader
+	store_backup
 
 	# The outgoing binary is kept, not overwritten. It is the only copy that is
 	# known to have worked on this machine.
@@ -284,6 +333,9 @@ main() {
 		step "Done"
 		say "ozymandis is now ${VERSION}"
 		say "journalctl -u ozymandis -f"
+		if [ -x "${INSTALL_DIR}/ozymandis-backup" ] && [ ! -f "$BACKUP_ENV" ]; then
+			warn "backups of the control plane are off — see \"Backing up the control plane\" in the user guide"
+		fi
 		printf '\n'
 	else
 		rollback

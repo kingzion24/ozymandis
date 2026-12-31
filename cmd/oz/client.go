@@ -217,6 +217,10 @@ type Deployment struct {
 	ReleaseStatus string `json:"release_status"`
 	ReleaseLog    string `json:"release_log"`
 
+	// CanRollback is absent from servers older than the feature, which have
+	// nothing to roll back with either.
+	CanRollback bool `json:"can_rollback"`
+
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at"`
 }
@@ -290,6 +294,20 @@ func (c *Client) Deploy(ctx context.Context, name string) (Deployment, error) {
 		Deployment Deployment `json:"deployment"`
 	}
 	err := c.do(ctx, http.MethodPost, "/api/v1/apps/"+name+"/deploy", struct{}{}, &out)
+	return out.Deployment, err
+}
+
+// Rollback puts an earlier version back. An empty id means the last one that was
+// live and is different from the one running.
+func (c *Client) Rollback(ctx context.Context, name, deploymentID string) (Deployment, error) {
+	var out struct {
+		Deployment Deployment `json:"deployment"`
+	}
+	body := map[string]any{}
+	if deploymentID != "" {
+		body["deployment_id"] = deploymentID
+	}
+	err := c.do(ctx, http.MethodPost, "/api/v1/apps/"+name+"/rollback", body, &out)
 	return out.Deployment, err
 }
 

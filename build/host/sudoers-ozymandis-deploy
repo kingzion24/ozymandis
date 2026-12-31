@@ -1,0 +1,6 @@
+# Lets the release workflow's account run one command as root, and nothing else.
+#
+# The arguments are left open because sudo's wildcards cannot describe a version
+# number: "v*" also matches "v1 --anything". ozymandis-deploy checks them.
+Defaults!/usr/local/bin/ozymandis-deploy env_reset, !setenv
+deploy ALL=(root) NOPASSWD: /usr/local/bin/ozymandis-deploy

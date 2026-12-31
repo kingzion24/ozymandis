@@ -11,6 +11,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AlertDestination struct {
+	ID           uuid.UUID
+	OwnerID      string
+	Kind         string
+	Name         string
+	TargetSealed []byte
+	Events       []string
+	Enabled      bool
+	LastError    string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+type AlertState struct {
+	OwnerID    string
+	Key        string
+	Status     string
+	Since      time.Time
+	LastSentAt time.Time
+}
+
 type ApiToken struct {
 	ID         uuid.UUID
 	UserID     uuid.UUID
@@ -56,6 +77,10 @@ type App struct {
 	DeployKey       []byte
 	DeployKeyPublic string
 	LastDeployedSha string
+	PolledSha       string
+	AttemptedSha    string
+	AttemptedAt     pgtype.Timestamptz
+	AttemptCount    int32
 }
 
 type AppLink struct {
@@ -107,6 +132,7 @@ type Build struct {
 	StartedAt    time.Time
 	FinishedAt   pgtype.Timestamptz
 	JobName      string
+	LogPrunedAt  pgtype.Timestamptz
 }
 
 type ClusterJoin struct {
@@ -129,6 +155,9 @@ type Deployment struct {
 	FinishedAt    pgtype.Timestamptz
 	ReleaseLog    string
 	ReleaseStatus string
+	AppliedAt     pgtype.Timestamptz
+	RunAsUser     int64
+	ImagePrunedAt pgtype.Timestamptz
 }
 
 type Domain struct {
@@ -163,6 +192,11 @@ type Membership struct {
 	OwnerID   string
 	Role      string
 	CreatedAt time.Time
+}
+
+type PendingImageDeletion struct {
+	Image    string
+	QueuedAt time.Time
 }
 
 type PlatformDn struct {

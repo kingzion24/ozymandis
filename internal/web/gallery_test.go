@@ -14,6 +14,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/google/uuid"
 
+	"github.com/kingzion24/ozymandis/internal/alert"
 	"github.com/kingzion24/ozymandis/internal/app"
 	"github.com/kingzion24/ozymandis/internal/backup"
 	"github.com/kingzion24/ozymandis/internal/orchestrator"
@@ -230,7 +231,7 @@ func galleryPages() []galleryPage {
 		{ID: uuid.New(), Image: "nginx:alpine", Revision: "initial", Status: "running",
 			StartedAt: now.Add(-12 * time.Minute)},
 		{ID: uuid.New(), Image: "nginx:1.27", Revision: "redeploy", Status: "succeeded",
-			StartedAt: now.Add(-6 * 24 * time.Hour)},
+			CanRollback: true, StartedAt: now.Add(-6 * 24 * time.Hour)},
 		{ID: uuid.New(), Image: "nginx:1.26", Revision: "scale:4", Status: "failed",
 			Message: "readiness probe never passed", StartedAt: now.Add(-7 * 24 * time.Hour)},
 		{ID: uuid.New(), Image: "nginx:1.25", Revision: "redeploy", Status: "cancelled",
@@ -332,6 +333,34 @@ func galleryPages() []galleryPage {
 							"port 5432 failed: FATAL:  password authentication failed\n",
 					})),
 			),
+		},
+		{
+			file: "states-alerts.html", path: "/settings/alerts",
+			crumbs: []Crumb{{Label: "Settings", Href: "/settings"}, {Label: "Alerts"}},
+			page: stack(
+				section("Nobody is told", "the first time somebody opens it, with no mail relay",
+					AlertsPage(AlertsData{NoMail: true})),
+				section("Two destinations", "one of them not delivering, after a test",
+					AlertsPage(AlertsData{
+						Error: "it answered 404 Not Found",
+						Destinations: []alert.Destination{
+							{Kind: alert.Webhook, Name: "#deploys", Host: "hooks.slack.com",
+								Deploys: true, Backups: true, LastError: "it answered 404 Not Found"},
+							{Kind: alert.Email, Name: "On call", Host: "oncall@example.com", Backups: true},
+						},
+					})),
+			),
+		},
+		{
+			file: "states-build-log.html", path: "/apps/web",
+			crumbs: []Crumb{{Label: "web", Href: "/apps/web"}, {Label: "Build logs"}},
+			page: section("Removed for its age", "an old build, whose log was not empty",
+				DeployLogPanel(DeployLogsData{
+					App: "web", View: viewBuild, HasBuild: true,
+					Deploy: app.DeployLogs{Deployment: app.Deployment{Status: app.DeploySuperseded}},
+					Build: app.Build{Status: app.BuildSucceeded, LogRemoved: true, CommitSHA: "4f2a91c0d3",
+						RepoURL: "https://github.com/you/web.git", RepoRef: "main"},
+				})),
 		},
 		{
 			file: "states-backup-destination.html", path: "/settings/backups",

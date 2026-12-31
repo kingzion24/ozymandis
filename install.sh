@@ -23,8 +23,11 @@ INSTALL_DIR="/usr/local/bin"
 CONF_DIR="/etc/ozymandis"
 ENV_FILE="${CONF_DIR}/ozymandis.env"
 K3S_KUBECONFIG="/etc/rancher/k3s/k3s.yaml"
+K3S_DATA="/var/lib/rancher/k3s/server"
 KUBECONFIG_DST="${CONF_DIR}/kubeconfig"
-UNIT_FILE="/etc/systemd/system/ozymandis.service"
+UNIT_DIR="/etc/systemd/system"
+UNIT_FILE="${UNIT_DIR}/ozymandis.service"
+BACKUP_ENV="${CONF_DIR}/backup.env"
 SVC_USER="ozymandis"
 
 # The Postgres role and database created for this install.
@@ -50,6 +53,7 @@ BINARY=""
 FRESH_INSTALL="no"
 SUPERUSER_NAME=""
 SUPERUSER_PASSWORD=""
+BACKUPS="missing"
 
 # ---------------------------------------------------------------- output ----
 
@@ -256,8 +260,26 @@ install_binary() {
 		say "${INSTALL_DIR}/oz"
 	fi
 
+	install_backup_files "$tmp"
+
 	rm -rf "$tmp"
 	trap - EXIT INT TERM
+}
+
+# install_backup_files puts the control plane's backup script and its timer in
+# place, from a directory that holds them.
+#
+# Optional on the same terms as oz: a release from before they existed has
+# none, and must still install.
+install_backup_files() {
+	for f in ozymandis-backup ozymandis-backup.service ozymandis-backup.timer; do
+		[ -f "$1/$f" ] || return 0
+	done
+	install -m 0755 "$1/ozymandis-backup" "${INSTALL_DIR}/ozymandis-backup"
+	install -m 0644 "$1/ozymandis-backup.service" "${UNIT_DIR}/ozymandis-backup.service"
+	install -m 0644 "$1/ozymandis-backup.timer" "${UNIT_DIR}/ozymandis-backup.timer"
+	BACKUPS="off"
+	say "${INSTALL_DIR}/ozymandis-backup"
 }
 
 # install_local_binary puts a binary you already have in place, skipping the
@@ -302,9 +324,42 @@ install_local_binary() {
 		mv -f "${INSTALL_DIR}/oz.new" "${INSTALL_DIR}/oz"
 		say "${INSTALL_DIR}/oz"
 	fi
+
+	# Beside the binary, or where a working tree keeps them: bin/ozymandis is
+	# built two levels from build/host.
+	install_backup_files "$(dirname "$BINARY")"
+	[ "$BACKUPS" = "off" ] || install_backup_files "$(dirname "$BINARY")/../build/host"
 }
 
 # -------------------------------------------------------------------- k3s ---
+
+# k3s_args prints what K3s is installed with.
+#
+# --secrets-encryption only for a cluster that does not exist yet, or that has it
+# already: without it K3s could no longer read the secrets of that one. On any
+# other it is one step of a key change that K3s warns can corrupt the cluster when
+# the steps are not followed, and that is not a script's to start on somebody's
+# server. K3s being stopped does not make a cluster new, so what is asked is
+# whether it has data.
+#
+# --disable traefik: see install_k3s.
+k3s_args() {
+	if [ -e "$K3S_DATA" ] && [ ! -e "$K3S_DATA/cred/encryption-config.json" ]; then
+		echo "--disable traefik"
+	else
+		echo "--disable traefik --secrets-encryption"
+	fi
+}
+
+# say_if_unencrypted points at the guide when the cluster stores secrets as they
+# are. It never stops an install: the cluster worked before it.
+say_if_unencrypted() {
+	if k3s secrets-encrypt status 2>/dev/null | grep -q "Encryption Status: Disabled"; then
+		warn "this cluster does not encrypt the secrets in its datastore."
+		say  "to turn it on, see \"Encrypting secrets on an existing cluster\" in"
+		say  "https://github.com/${REPO}/blob/manhattan/USER_GUIDE.md"
+	fi
+}
 
 install_k3s() {
 	if [ "$SKIP_K3S" = "yes" ]; then
@@ -324,6 +379,7 @@ install_k3s() {
 			say  "ports 80 and 443. Remove it first:"
 			say  "  k3s kubectl -n kube-system delete helmchart traefik"
 		fi
+		say_if_unencrypted
 	else
 		step "Installing K3s"
 		# --disable traefik: this installer does not own the edge.
@@ -340,7 +396,7 @@ install_k3s() {
 		# things competing for one edge. One place configures the edge, and it is
 		# not this script.
 		curl -sfL https://get.k3s.io \
-			| INSTALL_K3S_SKIP_SELINUX_RPM=true INSTALL_K3S_EXEC="--disable traefik" sh - \
+			| INSTALL_K3S_SKIP_SELINUX_RPM=true INSTALL_K3S_EXEC="$(k3s_args)" sh - \
 			|| die "K3s install failed"
 	fi
 
@@ -587,6 +643,34 @@ install_unit() {
 	say "ozymandis.service started"
 }
 
+# setup_backups turns the nightly control-plane backup on when its settings are
+# there, and never writes those settings.
+#
+# Nothing in here can fail the install. A server with no backup is worse than
+# one with, and better than one with half an Ozymandis on it.
+setup_backups() {
+	[ "$BACKUPS" = "missing" ] && return 0
+	step "Control plane backups"
+
+	if ! need_cmd restic; then
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq restic >/dev/null 2>&1 \
+			|| warn "could not install restic — backups need it: apt-get install restic"
+	fi
+	need_cmd pg_dump \
+		|| warn "pg_dump is not installed — backups need it: apt-get install postgresql-client"
+
+	if [ ! -f "$BACKUP_ENV" ]; then
+		say "off — ${BACKUP_ENV} does not exist"
+		return 0
+	fi
+	if systemctl enable --now ozymandis-backup.timer >/dev/null 2>&1; then
+		BACKUPS="on"
+		say "on, every night"
+	else
+		warn "could not enable ozymandis-backup.timer"
+	fi
+}
+
 # ------------------------------------------------------------------ verify ---
 
 wait_healthy() {
@@ -680,6 +764,26 @@ summary() {
 		  cannot be regenerated.
 
 	EOF
+	case "$BACKUPS" in
+		on) cat <<-EOF
+			  BACKUPS OF THE CONTROL PLANE ARE ON, every night. They do not contain
+			  OZYMANDIS_SECRET_KEY: without your own copy of it they are of no use.
+
+		EOF
+		;;
+		off) cat <<-EOF
+			  BACKUPS OF THE CONTROL PLANE ARE OFF. If this server is lost, so is the
+			  record of every app, domain and secret. To turn them on, write
+			  ${BACKUP_ENV} as "Backing up the control plane" in the user guide
+			  describes, then:
+
+			    chmod 0600 ${BACKUP_ENV}
+			    ozymandis-backup run
+			    systemctl enable --now ozymandis-backup.timer
+
+		EOF
+		;;
+	esac
 }
 
 # -------------------------------------------------------------------- main ---
@@ -702,6 +806,7 @@ main() {
 	install_postgres
 	configure
 	install_unit
+	setup_backups
 	wait_healthy
 	summary
 }

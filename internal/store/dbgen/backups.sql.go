@@ -87,6 +87,32 @@ func (q *Queries) GetBackupPolicy(ctx context.Context, appID uuid.UUID) (BackupP
 	return i, err
 }
 
+const listBackupEndpoints = `-- name: ListBackupEndpoints :many
+SELECT DISTINCT endpoint FROM backup_destinations ORDER BY endpoint
+`
+
+// Every destination on the install, for the startup check of what the network
+// policy blocks. The address only: nothing here needs a credential.
+func (q *Queries) ListBackupEndpoints(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listBackupEndpoints)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var endpoint string
+		if err := rows.Scan(&endpoint); err != nil {
+			return nil, err
+		}
+		items = append(items, endpoint)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBackupPolicies = `-- name: ListBackupPolicies :many
 SELECT p.id, p.owner_id, p.app_id, p.enabled, p.schedule, p.keep_daily, p.keep_weekly, p.keep_monthly, p.created_at, p.updated_at, a.name AS app_name, a.namespace AS app_namespace,
        a.source AS app_source

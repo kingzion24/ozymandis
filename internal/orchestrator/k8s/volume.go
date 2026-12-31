@@ -142,7 +142,7 @@ func secretName(appName string) string { return appName + "-env" }
 // in the pod template is a password in all of those.
 //
 // A Secret is not encryption — it is base64 in etcd unless the cluster
-// encrypts at rest. What it buys is that the value stops travelling with the
+// encrypts at rest, which install.sh asks of a new K3s. What it buys is that the value stops travelling with the
 // object everybody looks at.
 func (o *Orchestrator) applySecret(ctx context.Context, spec orchestrator.AppSpec) error {
 	if len(spec.Secrets) == 0 {
@@ -182,10 +182,11 @@ func (o *Orchestrator) deleteSecret(ctx context.Context, ref orchestrator.Ref) e
 // same point as readiness turns a slow start into a restart loop, and that
 // presents as the app being broken rather than as the probe being wrong.
 const (
-	probePeriodSeconds        = 10
-	probeTimeoutSeconds       = 3
-	readinessFailures   int32 = 3
-	livenessFailures    int32 = 6
+	probePeriodSeconds          = 10
+	tcpProbePeriodSeconds       = 5
+	probeTimeoutSeconds         = 3
+	readinessFailures     int32 = 3
+	livenessFailures      int32 = 6
 
 	// Nothing is probed at all for the first half-minute. An app that needs
 	// longer than that to start should say so with a readiness probe that
@@ -202,6 +203,18 @@ func httpProbe(spec orchestrator.AppSpec, failures int32, initialDelay int32) *c
 			WithPort(intstr.FromInt32(spec.Port))).
 		WithInitialDelaySeconds(initialDelay).
 		WithPeriodSeconds(probePeriodSeconds).
+		WithTimeoutSeconds(probeTimeoutSeconds).
+		WithFailureThreshold(failures)
+}
+
+// tcpProbe asks only whether something is listening, which is what has to be
+// true before traffic is sent. More often than httpProbe, since its period is
+// added to every deploy of every app that names no health path.
+func tcpProbe(spec orchestrator.AppSpec, failures int32) *corev1ac.ProbeApplyConfiguration {
+	return corev1ac.Probe().
+		WithTCPSocket(corev1ac.TCPSocketAction().
+			WithPort(intstr.FromInt32(spec.Port))).
+		WithPeriodSeconds(tcpProbePeriodSeconds).
 		WithTimeoutSeconds(probeTimeoutSeconds).
 		WithFailureThreshold(failures)
 }

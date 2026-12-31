@@ -1,0 +1,118 @@
+package web
+
+import "github.com/kingzion24/ozymandis/internal/web/ui/selectbox"
+
+// AlertsPage is where a team says who hears about a failure.
+templ AlertsPage(d AlertsData) {
+	@pageHead("Alerts", "Who is told when a deploy or a backup fails, and when it works again.", nil)
+	if d.Error != "" {
+		<div class="callout callout-err mb-5">
+			<div class="min-w-0">{ d.Error }</div>
+		</div>
+	}
+	if d.Notice != "" {
+		<div class="callout mb-5">
+			<div class="min-w-0">{ d.Notice }</div>
+		</div>
+	}
+	<div class="panel mb-5">
+		<div class="panel-header"><span class="panel-title">Destinations</span></div>
+		if len(d.Destinations) == 0 {
+			<div class="empty">
+				<p class="font-medium text-foreground">Nobody is told</p>
+				<p>A deploy that fails after a push, or a backup that fails at night, shows only on its own page.</p>
+			</div>
+		} else {
+			<div class="table-scroll">
+			<table class="dtable min-w-[620px]">
+				<thead>
+					<tr><th>Name</th><th>Sent to</th><th>Told about</th><th class="text-right">Actions</th></tr>
+				</thead>
+				<tbody>
+					for _, t := range d.Destinations {
+						<tr>
+							<td>
+								<div>{ t.Name }</div>
+								if t.LastError != "" {
+									<div class="mt-0.5 text-[12px] text-muted-foreground">
+										@statusDot("not delivered", "status-err")
+										<span class="ml-1">{ t.LastError }</span>
+									</div>
+								}
+							</td>
+							<td class="mono">{ t.Host }</td>
+							<td class="text-muted-foreground">{ alertsAbout(t) }</td>
+							<td class="text-right">
+								<div class="flex justify-end gap-2">
+									<form method="post" action={ templ.SafeURL("/settings/alerts/" + t.ID.String() + "/test") }>
+										<button class="btn btn-sm" type="submit">Send a test</button>
+									</form>
+									<form method="post" action={ templ.SafeURL("/settings/alerts/" + t.ID.String() + "/delete") }>
+										<button
+											class="btn btn-sm btn-danger"
+											type="submit"
+											data-confirm={ t.Name + " is no longer told about anything." }
+											data-confirm-title="Delete this destination?"
+											data-confirm-label="Delete"
+										>Delete</button>
+									</form>
+								</div>
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+			</div>
+		}
+	</div>
+	<div class="panel mb-5">
+		<div class="panel-header"><span class="panel-title">Add a destination</span></div>
+		<div class="panel-body">
+			<form method="post" action="/settings/alerts" class="flex flex-col gap-4">
+				<div class="grid gap-4 sm:grid-cols-2">
+					<div class="field">
+						<label class="label" for="kind">Send by</label>
+						@selectbox.SelectBox() {
+							@selectbox.Trigger(selectbox.TriggerProps{ID: "kind", Name: "kind", Class: "control w-full"}) {
+								@selectbox.Value(selectbox.ValueProps{Placeholder: "Webhook"})
+							}
+							@selectbox.Content(selectbox.ContentProps{NoSearch: true}) {
+								@selectbox.Item(selectbox.ItemProps{Value: "webhook", Selected: true}) {
+									Webhook
+								}
+								@selectbox.Item(selectbox.ItemProps{Value: "email"}) {
+									Email
+								}
+							}
+						}
+					</div>
+					<div class="field">
+						<label class="label" for="alert-name">Name</label>
+						<input class="control" id="alert-name" name="name" placeholder="#deploys" required/>
+					</div>
+				</div>
+				<div class="field">
+					<label class="label" for="target">Address</label>
+					<input class="control mono" id="target" name="target" autocomplete="off" placeholder="https://hooks.slack.com/services/…" required/>
+					<p class="mt-1 text-[12.5px] text-muted-foreground">
+						A Slack or Discord incoming webhook, or an email address. A webhook's address
+						is a password, so it is stored sealed and only its host is shown again. It has
+						to be a public <span class="mono">https</span> address.
+					</p>
+					if d.NoMail {
+						<p class="mt-1 text-[12.5px] text-muted-foreground">
+							This install has no mail relay, so an email is written to its log and sent
+							to nobody. Set <code class="mono">OZYMANDIS_SMTP_ADDR</code> or
+							<code class="mono">OZYMANDIS_RESEND_API_KEY</code> to change that.
+						</p>
+					}
+				</div>
+				<div class="flex flex-wrap gap-4">
+					<label class="flex items-center gap-2"><input type="checkbox" name="deploys" checked/> Deploys</label>
+					<label class="flex items-center gap-2"><input type="checkbox" name="backups" checked/> Backups</label>
+				</div>
+				<div><button class="btn btn-primary" type="submit">Add destination</button></div>
+			</form>
+		</div>
+	</div>
+}
