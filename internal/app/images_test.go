@@ -1,11 +1,9 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -71,15 +69,13 @@ func (m *memoryRegistry) has(image string) bool {
 
 type imageRig struct {
 	*rollbackRig
-	reg  *memoryRegistry
-	logs *bytes.Buffer
-	ids  map[string]uuid.UUID // the deployment that put each image live
+	reg *memoryRegistry
+	ids map[string]uuid.UUID // the deployment that put each image live
 }
 
 func newImageRig(t *testing.T) *imageRig {
-	r := &imageRig{newRollbackRig(t), &memoryRegistry{images: map[string]string{}, fails: map[string]error{}}, &bytes.Buffer{}, map[string]uuid.UUID{}}
+	r := &imageRig{newRollbackRig(t), &memoryRegistry{images: map[string]string{}, fails: map[string]error{}}, map[string]uuid.UUID{}}
 	r.s.images, r.s.opts.PruneImages = r.reg, true
-	r.s.log = slog.New(slog.NewTextHandler(r.logs, nil))
 	return r
 }
 
