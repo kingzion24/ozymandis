@@ -33,10 +33,13 @@ func (fakeImages) DockerConfig(context.Context) ([]byte, error) { return []byte(
 // Present only so CanBuild is true and a git-sourced app can be created. These
 // tests assert which app a delivery selects and whether it deploys — the build
 // that a deploy backgrounds is somebody else's test.
+//
+// The commit it reports is one that no test pushes. Creating an app deploys it in
+// the background, and a push of the commit that deploy put live is refused.
 type fakeBuilder struct{}
 
 func (fakeBuilder) Build(context.Context, orchestrator.BuildRequest) (orchestrator.BuildResult, error) {
-	return orchestrator.BuildResult{CommitSHA: "abc123"}, nil
+	return orchestrator.BuildResult{CommitSHA: "the-first-deploy"}, nil
 }
 func (fakeBuilder) BuildJobName(orchestrator.BuildRequest) string { return "build-test" }
 func (fakeBuilder) BuildState(context.Context, string) (orchestrator.BuildState, error) {
@@ -216,9 +219,9 @@ func TestAnUnsignedDeliveryIsRefused(t *testing.T) {
 		}
 	}
 
-	// And nothing was deployed.
+	// And the commit was not deployed. The one from creating the app may be.
 	fresh, _ := s.Get(context.Background(), ownerID, a.Name)
-	if fresh.LastDeployedSHA != "" {
+	if fresh.LastDeployedSHA == "abc123" {
 		t.Errorf("an unsigned delivery recorded a deploy: %q", fresh.LastDeployedSHA)
 	}
 }
@@ -274,7 +277,7 @@ func TestAHandledPushRespectsTheSubdirFilter(t *testing.T) {
 	// The commit is NOT recorded, because it was not deployed — otherwise a
 	// later push that DOES touch this service would look already-deployed.
 	fresh, _ := s.Get(context.Background(), ownerID, api.Name)
-	if fresh.LastDeployedSHA != "" {
+	if fresh.LastDeployedSHA == "abc123" {
 		t.Errorf("a declined push recorded %q as deployed", fresh.LastDeployedSHA)
 	}
 }

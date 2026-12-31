@@ -56,13 +56,33 @@ func breaks(context.Context) (string, error) {
 	return "", errors.New("the registry did not answer")
 }
 
+// logBuffer keeps what the service logs. A deploy writes its last line after it
+// is recorded as finished, so one can still be writing while a test reads.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 type attemptRig struct {
-	t *testing.T
-	s *Service
-	b *scriptedBuilder
-	r *remoteOrch
-	a App
-	p *pgxpool.Pool
+	t    *testing.T
+	s    *Service
+	b    *scriptedBuilder
+	r    *remoteOrch
+	a    App
+	p    *pgxpool.Pool
+	logs *logBuffer
 }
 
 // newAttemptRig is an app that deploys on push, with its first deploy done and
@@ -72,7 +92,10 @@ func newAttemptRig(t *testing.T) *attemptRig {
 	s, r, pool, ownerID := pollService(t)
 	b := &scriptedBuilder{build: breaks}
 	s.builder = b
-	rig := &attemptRig{t: t, s: s, b: b, r: r, p: pool}
+	// Before the first deploy, which reads the logger in the background.
+	logs := &logBuffer{}
+	s.log = slog.New(slog.NewTextHandler(logs, nil))
+	rig := &attemptRig{t: t, s: s, b: b, r: r, p: pool, logs: logs}
 	rig.a = autoDeployApp(t, s, ownerID, "api", "", "s")
 	rig.settle()
 	b.mu.Lock()
@@ -239,8 +262,6 @@ func TestTheCommitRecordedIsTheOneThatWasBuilt(t *testing.T) {
 
 func TestAPollRetriesAFailureAndThenStops(t *testing.T) {
 	r := newAttemptRig(t)
-	var logged bytes.Buffer
-	r.s.log = slog.New(slog.NewTextHandler(&logged, nil))
 	r.poll(shaA) // takes note
 	r.poll(shaB)
 	r.settle()
@@ -267,7 +288,7 @@ func TestAPollRetriesAFailureAndThenStops(t *testing.T) {
 		r.settle()
 	}
 	r.wantBuilds(3, "after the third failure")
-	if n := strings.Count(logged.String(), "polling has stopped"); n != 1 {
+	if n := strings.Count(r.logs.String(), "polling has stopped"); n != 1 {
 		t.Errorf("said it had stopped %d times, want once", n)
 	}
 
